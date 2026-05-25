@@ -17,20 +17,13 @@ namespace BlastedSwimmingTarredBugFix
     {
         public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
         public const string ModName = "BlastedSwimmingTarredBugFix";
-        public const string ModVersion = "1.0.0";
+        public const string ModVersion = "1.0.1";
 
         internal static ManualLogSource Log = null!;
         internal static ConfigEntry<bool> ServerConfigLocked = null!;
-        internal static ConfigEntry<bool> ValidateSetLiquidLevel = null!;
-        internal static ConfigEntry<bool> PurgeStaleSourceLists = null!;
-        internal static ConfigEntry<bool> EmergencyClearPlayers = null!;
-        internal static ConfigEntry<bool> EmergencyClearFloatingObjects = null!;
-        internal static ConfigEntry<bool> ClampLiquidCounters = null!;
-        internal static ConfigEntry<bool> ResetOnTeleportStart = null!;
+        internal static ConfigEntry<bool> Enabled = null!;
         internal static ConfigEntry<float> BoundsPadding = null!;
-        internal static ConfigEntry<float> EmergencyProbePadding = null!;
         internal static ConfigEntry<bool> DebugLogging = null!;
-        internal static ConfigEntry<float> RejectedSetLiquidLevelLogInterval = null!;
         private static readonly ConfigSync ConfigSync = new ConfigSync(ModGuid)
         {
             DisplayName = ModName,
@@ -49,26 +42,12 @@ namespace BlastedSwimmingTarredBugFix
                 "If true, synced configuration is locked and can only be changed by the server.");
             _ = ConfigSync.AddLockingConfigEntry(ServerConfigLocked);
 
-            ValidateSetLiquidLevel = ConfigEntry("General", "ValidateSetLiquidLevelSource", true,
-                "Reject positive water/tar level updates from a liquid source whose trigger bounds no longer touch the target.");
-            PurgeStaleSourceLists = ConfigEntry("General", "PurgeStaleSourceLists", true,
-                "Before WaterVolume/LiquidSurface updates floaters, remove stale IWaterInteractable entries that are no longer inside that source.");
-            EmergencyClearPlayers = ConfigEntry("General", "EmergencyClearPlayers", true,
-                "If a player still has water/tar level but no nearby current liquid trigger, clear the stuck state.");
-            EmergencyClearFloatingObjects = ConfigEntry("General", "EmergencyClearFloatingObjects", true,
-                "Apply the same emergency clear to Floating objects such as carts/items.");
-            ClampLiquidCounters = ConfigEntry("General", "ClampLiquidCounters", true,
-                "Clamp Character/Floating liquid reference counters so missed trigger exits cannot leave negative or stale counts.");
-            ResetOnTeleportStart = ConfigEntry("General", "ResetOnTeleportStart", true,
-                "Clear player water/tar state when Player.TeleportTo starts. Current liquid triggers will restore it if the destination is actually in liquid.");
-            BoundsPadding = ConfigEntry("Tuning", "SourceBoundsPadding", 0.75f,
-                "Meters added to source and target bounds during source validation. Raise slightly if legitimate shallow water is rejected.");
-            EmergencyProbePadding = ConfigEntry("Tuning", "EmergencyProbePadding", 0.35f,
-                "Extra meters used when scanning around the target collider for any current liquid trigger.");
+            Enabled = ConfigEntry("General", "Enabled", true,
+                "Enable all stale water/tar state protections. Disable to pass vanilla liquid behavior through.");
+            BoundsPadding = ConfigEntry("General", "BoundsPadding", 0.75f,
+                "Meters added to liquid source and target bounds while validating stale water/tar state. Raise slightly if legitimate shallow liquid is rejected.");
             DebugLogging = ConfigEntry("Debug", "DebugLogging", false,
                 "Log rejected liquid updates and purged stale entries. Keep disabled during normal play.", synchronizedSetting: false);
-            RejectedSetLiquidLevelLogInterval = ConfigEntry("Debug", "RejectedSetLiquidLevelLogInterval", 1f,
-                "Seconds between repeated rejected SetLiquidLevel logs for the same target/source/liquid/reason while DebugLogging is enabled.", synchronizedSetting: false);
 
             _harmony = new Harmony(ModGuid);
             _harmony.PatchAll();
@@ -94,6 +73,7 @@ namespace BlastedSwimmingTarredBugFix
     {
         private const float NoLiquidLevel = -10000f;
         private const float NoLiquidThreshold = -9999f;
+        private const float RejectedLogInterval = 1f;
         private const string WaterVolumeLayerName = "WaterVolume";
         private static readonly Collider[] ProbeBuffer = new Collider[256];
         private static readonly List<Collider> SourceColliderBuffer = new List<Collider>(64);
@@ -113,6 +93,7 @@ namespace BlastedSwimmingTarredBugFix
 
         private static readonly FieldInfo WaterVolumeInWater = AccessTools.Field(typeof(WaterVolume), "m_inWater");
         private static readonly FieldInfo LiquidSurfaceInWater = AccessTools.Field(typeof(LiquidSurface), "m_inWater");
+        private static readonly MethodInfo? LiquidSurfaceGetLiquidType = AccessTools.Method(typeof(LiquidSurface), "GetLiquidType");
 
         private static int _waterVolumeMask;
 
@@ -163,11 +144,9 @@ namespace BlastedSwimmingTarredBugFix
             }
         }
 
-        internal static bool ShouldRejectLiquidLevel(Component target, float level, LiquidType type, Component liquidObj, out bool shouldClearTarget)
+        internal static bool ShouldRejectLiquidLevel(Component target, float level, LiquidType type, Component liquidObj)
         {
-            shouldClearTarget = false;
-
-            if (!LiquidStuckFixPlugin.ValidateSetLiquidLevel.Value)
+            if (!LiquidStuckFixPlugin.Enabled.Value)
             {
                 return false;
             }
@@ -205,7 +184,6 @@ namespace BlastedSwimmingTarredBugFix
 
             if (!SourceStillTouchesTarget(liquidObj, target, type))
             {
-                shouldClearTarget = true;
                 LogRejectedLiquidLevel(target, level, type, liquidObj, RejectReason.SourceNoLongerOverlapsTarget);
                 return true;
             }
@@ -215,7 +193,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static void PurgeStaleEntries(Component source, LiquidType sourceType)
         {
-            if (!LiquidStuckFixPlugin.PurgeStaleSourceLists.Value || IsUnityNull(source))
+            if (!LiquidStuckFixPlugin.Enabled.Value || IsUnityNull(source))
             {
                 return;
             }
@@ -238,10 +216,14 @@ namespace BlastedSwimmingTarredBugFix
                     {
                         stale = !SourceStillTouchesTarget(source, targetComponent!, sourceType);
                     }
+                    else if (item is IWaterInteractable interactable)
+                    {
+                        Transform? transform = TryGetInteractableTransform(interactable);
+                        stale = IsUnityNull(transform) || !SourceBoundsContainPoint(source, transform!.position);
+                    }
                     else
                     {
-                        Transform? t = TryGetTransform(item!);
-                        stale = t == null || !SourceBoundsContainPoint(source, t.position);
+                        stale = true;
                     }
                 }
 
@@ -255,7 +237,7 @@ namespace BlastedSwimmingTarredBugFix
                     list.RemoveAt(i);
                     if (!IsUnityNull(item))
                     {
-                        TryInvokeDecrement(item!, sourceType);
+                        DecrementInteractable(item!, sourceType);
                         if (!TargetHasActualLiquidOverlap(item!, sourceType))
                         {
                             ClearTargetLiquid(item!, sourceType, resetCounter: true, forceStopSwimming: true);
@@ -273,7 +255,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static bool SafeIncrement(object target, LiquidType type, ref int result)
         {
-            if (!LiquidStuckFixPlugin.ClampLiquidCounters.Value)
+            if (!LiquidStuckFixPlugin.Enabled.Value)
             {
                 return true;
             }
@@ -282,8 +264,7 @@ namespace BlastedSwimmingTarredBugFix
             int index = (int)type;
             if (counters == null || index < 0 || index >= counters.Length)
             {
-                result = 0;
-                return false;
+                return true;
             }
 
             counters[index] = Math.Max(0, counters[index]) + 1;
@@ -293,7 +274,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static bool SafeDecrement(object target, LiquidType type, ref int result)
         {
-            if (!LiquidStuckFixPlugin.ClampLiquidCounters.Value)
+            if (!LiquidStuckFixPlugin.Enabled.Value)
             {
                 return true;
             }
@@ -302,60 +283,12 @@ namespace BlastedSwimmingTarredBugFix
             int index = (int)type;
             if (counters == null || index < 0 || index >= counters.Length)
             {
-                result = 0;
-                return false;
+                return true;
             }
 
             counters[index] = Math.Max(0, counters[index] - 1);
             result = counters[index];
             return false;
-        }
-
-        internal static void ClearIfNoActualLiquidNearby(Character character)
-        {
-            if (!LiquidStuckFixPlugin.EmergencyClearPlayers.Value || IsUnityNull(character))
-            {
-                return;
-            }
-
-            float current = GetFloat(CharacterLiquidLevel, character, NoLiquidLevel);
-            if (current <= NoLiquidThreshold)
-            {
-                return;
-            }
-
-            // Keep the emergency scan focused on players by default. Source validation still protects all Characters.
-            if (!(character is Player))
-            {
-                return;
-            }
-
-            if (!HasActualLiquidOverlap(character, LiquidType.All))
-            {
-                ClearCharacter(character, LiquidType.All, resetCounter: true, forceStopSwimming: true);
-                DebugLog($"Emergency-cleared player liquid state: {SafeName(character)}");
-            }
-        }
-
-        internal static void ClearFloatingIfNoActualLiquidNearby(Floating floating)
-        {
-            if (!LiquidStuckFixPlugin.EmergencyClearFloatingObjects.Value || IsUnityNull(floating))
-            {
-                return;
-            }
-
-            float water = GetFloat(FloatingWaterLevel, floating, NoLiquidLevel);
-            float tar = GetFloat(FloatingTarLevel, floating, NoLiquidLevel);
-            if (water <= NoLiquidThreshold && tar <= NoLiquidThreshold)
-            {
-                return;
-            }
-
-            if (!HasActualLiquidOverlap(floating, LiquidType.All))
-            {
-                ClearFloating(floating, LiquidType.All, resetCounter: true);
-                DebugLog($"Emergency-cleared floating object liquid state: {SafeName(floating)}");
-            }
         }
 
         internal static void ClearTargetLiquid(object target, LiquidType type, bool resetCounter, bool forceStopSwimming)
@@ -368,9 +301,9 @@ namespace BlastedSwimmingTarredBugFix
             {
                 ClearFloating(floating, type, resetCounter);
             }
-            else
+            else if (target is IWaterInteractable interactable)
             {
-                TryInvokeSetLiquidLevel(target, NoLiquidLevel, type, null);
+                SetInteractableLiquidLevel(interactable, NoLiquidLevel, type, null);
             }
         }
 
@@ -439,7 +372,7 @@ namespace BlastedSwimmingTarredBugFix
             }
 
             Bounds paddedSource = sourceBounds;
-            float padding = Math.Max(0f, LiquidStuckFixPlugin.BoundsPadding.Value);
+            float padding = GetBoundsPadding();
             paddedSource.Expand(padding * 2f);
 
             Transform targetTransform = target.transform;
@@ -493,11 +426,11 @@ namespace BlastedSwimmingTarredBugFix
             if (!TryGetExpandedTargetBounds(target, out Bounds targetBounds))
             {
                 Vector3 pos = target.transform.position;
-                int hits = Physics.OverlapSphereNonAlloc(pos, 1.0f + Math.Max(0f, LiquidStuckFixPlugin.EmergencyProbePadding.Value), ProbeBuffer, mask, QueryTriggerInteraction.Collide);
+                int hits = Physics.OverlapSphereNonAlloc(pos, 1.0f + GetBoundsPadding(), ProbeBuffer, mask, QueryTriggerInteraction.Collide);
                 return AnyHitMatchesCurrentLiquid(hits, requestedType, null);
             }
 
-            float padding = Math.Max(0f, LiquidStuckFixPlugin.EmergencyProbePadding.Value);
+            float padding = GetBoundsPadding();
             targetBounds.Expand(padding * 2f);
             int count = Physics.OverlapBoxNonAlloc(targetBounds.center, targetBounds.extents, ProbeBuffer, Quaternion.identity, mask, QueryTriggerInteraction.Collide);
             return AnyHitMatchesCurrentLiquid(count, requestedType, targetBounds);
@@ -536,7 +469,7 @@ namespace BlastedSwimmingTarredBugFix
                     return true;
                 }
 
-                float padding = Math.Max(0f, LiquidStuckFixPlugin.BoundsPadding.Value);
+                float padding = GetBoundsPadding();
                 sourceBounds.Expand(padding * 2f);
                 if (sourceBounds.Intersects(targetBounds.Value))
                 {
@@ -555,6 +488,11 @@ namespace BlastedSwimmingTarredBugFix
             }
 
             return _waterVolumeMask;
+        }
+
+        private static float GetBoundsPadding()
+        {
+            return Math.Max(0f, LiquidStuckFixPlugin.BoundsPadding.Value);
         }
 
         private static IList? GetInWaterList(Component source)
@@ -579,7 +517,7 @@ namespace BlastedSwimmingTarredBugFix
                 return true;
             }
 
-            bounds.Expand(Math.Max(0f, LiquidStuckFixPlugin.BoundsPadding.Value) * 2f);
+            bounds.Expand(GetBoundsPadding() * 2f);
             return bounds.Contains(point);
         }
 
@@ -713,12 +651,21 @@ namespace BlastedSwimmingTarredBugFix
                 return null;
             }
 
+            if (liquidSource is WaterVolume)
+            {
+                return LiquidType.Water;
+            }
+
+            if (!(liquidSource is LiquidSurface))
+            {
+                return null;
+            }
+
             try
             {
-                MethodInfo? method = AccessTools.Method(liquidSource!.GetType(), "GetLiquidType");
-                if (method != null && method.ReturnType == typeof(LiquidType))
+                if (LiquidSurfaceGetLiquidType != null)
                 {
-                    return (LiquidType)method.Invoke(liquidSource, Array.Empty<object>());
+                    return (LiquidType)LiquidSurfaceGetLiquidType.Invoke(liquidSource, Array.Empty<object>());
                 }
             }
             catch
@@ -726,12 +673,12 @@ namespace BlastedSwimmingTarredBugFix
                 // Fall back below.
             }
 
-            if (liquidSource is WaterVolume)
-            {
-                return LiquidType.Water;
-            }
+            return LiquidType.Tar;
+        }
 
-            return null;
+        internal static LiquidType GetSourceLiquidTypeOrDefault(Component source, LiquidType fallback)
+        {
+            return TryGetSourceLiquidType(source) ?? fallback;
         }
 
         private static bool LiquidTypeMatches(LiquidType requested, LiquidType source)
@@ -739,25 +686,11 @@ namespace BlastedSwimmingTarredBugFix
             return requested == LiquidType.All || source == LiquidType.All || requested == source;
         }
 
-        private static Transform? TryGetTransform(object item)
+        private static Transform? TryGetInteractableTransform(IWaterInteractable interactable)
         {
-            if (IsUnityNull(item))
-            {
-                return null;
-            }
-
-            if (item is Component component && !IsUnityNull(component))
-            {
-                return component.transform;
-            }
-
             try
             {
-                MethodInfo? method = AccessTools.Method(item.GetType(), "GetTransform");
-                if (method != null && typeof(Transform).IsAssignableFrom(method.ReturnType))
-                {
-                    return method.Invoke(item, Array.Empty<object>()) as Transform;
-                }
+                return interactable.GetTransform();
             }
             catch
             {
@@ -767,12 +700,16 @@ namespace BlastedSwimmingTarredBugFix
             return null;
         }
 
-        private static void TryInvokeDecrement(object item, LiquidType type)
+        private static void DecrementInteractable(object item, LiquidType type)
         {
+            if (item is not IWaterInteractable interactable)
+            {
+                return;
+            }
+
             try
             {
-                MethodInfo? method = AccessTools.Method(item.GetType(), "Decrement", new[] { typeof(LiquidType) });
-                method?.Invoke(item, new object[] { type });
+                interactable.Decrement(type);
             }
             catch
             {
@@ -780,12 +717,11 @@ namespace BlastedSwimmingTarredBugFix
             }
         }
 
-        private static void TryInvokeSetLiquidLevel(object item, float level, LiquidType type, Component? source)
+        private static void SetInteractableLiquidLevel(IWaterInteractable interactable, float level, LiquidType type, Component? source)
         {
             try
             {
-                MethodInfo? method = AccessTools.Method(item.GetType(), "SetLiquidLevel", new[] { typeof(float), typeof(LiquidType), typeof(Component) });
-                method?.Invoke(item, new object?[] { level, type, source });
+                interactable.SetLiquidLevel(level, type, source);
             }
             catch
             {
@@ -931,12 +867,6 @@ namespace BlastedSwimmingTarredBugFix
                 return false;
             }
 
-            float interval = Math.Max(0f, LiquidStuckFixPlugin.RejectedSetLiquidLevelLogInterval.Value);
-            if (interval <= 0f)
-            {
-                return true;
-            }
-
             if (LastRejectLogTimes.Count > 2048)
             {
                 LastRejectLogTimes.Clear();
@@ -944,7 +874,7 @@ namespace BlastedSwimmingTarredBugFix
 
             RejectLogKey key = new RejectLogKey(target, liquidObj, type, reason);
             float now = Time.realtimeSinceStartup;
-            if (LastRejectLogTimes.TryGetValue(key, out float last) && now - last < interval)
+            if (LastRejectLogTimes.TryGetValue(key, out float last) && now - last < RejectedLogInterval)
             {
                 return false;
             }
@@ -984,13 +914,8 @@ namespace BlastedSwimmingTarredBugFix
         {
             try
             {
-                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj, out bool shouldClearTarget))
+                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj))
                 {
-                    if (shouldClearTarget)
-                    {
-                        LiquidGuard.ClearTargetLiquid(__instance, type, resetCounter: true, forceStopSwimming: true);
-                    }
-
                     return false;
                 }
             }
@@ -1010,13 +935,8 @@ namespace BlastedSwimmingTarredBugFix
         {
             try
             {
-                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj, out bool shouldClearTarget))
+                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj))
                 {
-                    if (shouldClearTarget)
-                    {
-                        LiquidGuard.ClearTargetLiquid(__instance, type, resetCounter: true, forceStopSwimming: false);
-                    }
-
                     return false;
                 }
             }
@@ -1052,14 +972,7 @@ namespace BlastedSwimmingTarredBugFix
         {
             try
             {
-                // Tar LiquidSurface reports Tar through GetLiquidType. If this call fails, Tar is the only vanilla LiquidSurface case we want to fix.
-                LiquidType type = LiquidType.Tar;
-                MethodInfo? method = AccessTools.Method(typeof(LiquidSurface), "GetLiquidType");
-                if (method != null && method.ReturnType == typeof(LiquidType))
-                {
-                    type = (LiquidType)method.Invoke(__instance, Array.Empty<object>());
-                }
-
+                LiquidType type = LiquidGuard.GetSourceLiquidTypeOrDefault(__instance, LiquidType.Tar);
                 LiquidGuard.PurgeStaleEntries(__instance, type);
             }
             catch (Exception ex)
@@ -1105,44 +1018,12 @@ namespace BlastedSwimmingTarredBugFix
         }
     }
 
-    [HarmonyPatch(typeof(Character), "UpdateWater")]
-    internal static class CharacterUpdateWaterPatch
-    {
-        private static void Postfix(Character __instance)
-        {
-            try
-            {
-                LiquidGuard.ClearIfNoActualLiquidNearby(__instance);
-            }
-            catch (Exception ex)
-            {
-                LiquidStuckFixPlugin.Log.LogWarning($"Character.UpdateWater emergency clear failed: {ex.Message}");
-            }
-        }
-    }
-
-    [HarmonyPatch(typeof(Floating), "CustomFixedUpdate")]
-    internal static class FloatingCustomFixedUpdatePatch
-    {
-        private static void Postfix(Floating __instance)
-        {
-            try
-            {
-                LiquidGuard.ClearFloatingIfNoActualLiquidNearby(__instance);
-            }
-            catch (Exception ex)
-            {
-                LiquidStuckFixPlugin.Log.LogWarning($"Floating.CustomFixedUpdate emergency clear failed: {ex.Message}");
-            }
-        }
-    }
-
     [HarmonyPatch(typeof(Player), "TeleportTo")]
     internal static class PlayerTeleportToPatch
     {
         private static void Prefix(Player __instance)
         {
-            if (!LiquidStuckFixPlugin.ResetOnTeleportStart.Value)
+            if (!LiquidStuckFixPlugin.Enabled.Value)
             {
                 return;
             }

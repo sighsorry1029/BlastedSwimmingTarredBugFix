@@ -11,8 +11,38 @@
               DebugInfo="true"
               Internalize="true"
               InputAssemblies="@(InputAssemblies)"
-              OutputFile="$(TargetPath)"
-              TargetKind="SameAsPrimaryAssembly"
-              LibraryPath="$(TargetDir);$(BEPINEX_CORE);$(VALHEIM_MANAGED)" />
+               OutputFile="$(TargetPath)"
+               TargetKind="SameAsPrimaryAssembly"
+               LibraryPath="$(TargetDir);$(BEPINEX_CORE);$(VALHEIM_MANAGED)" />
+  </Target>
+
+  <Target Name="PackageThunderstoreRelease"
+          AfterTargets="ILRepacker"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(Configuration)' == 'Release'">
+    <GetAssemblyIdentity AssemblyFiles="$(TargetPath)">
+      <Output TaskParameter="Assemblies" ItemName="BuiltAssemblyIdentity" />
+    </GetAssemblyIdentity>
+
+    <PropertyGroup>
+      <ThunderstoreAssemblyVersion>%(BuiltAssemblyIdentity.Version)</ThunderstoreAssemblyVersion>
+      <ThunderstorePackageVersion>$([System.Version]::Parse('$(ThunderstoreAssemblyVersion)').ToString(3))</ThunderstorePackageVersion>
+      <ThunderstoreSourceDir>$(MSBuildProjectDirectory)\Thunderstore\</ThunderstoreSourceDir>
+      <ThunderstoreStagingDir>$(IntermediateOutputPath)ThunderstorePackage\</ThunderstoreStagingDir>
+      <PackageOutputDir>$(OutputPath)packages\</PackageOutputDir>
+      <ThunderstoreZip>$(PackageOutputDir)$(AssemblyName)-$(ThunderstorePackageVersion).zip</ThunderstoreZip>
+    </PropertyGroup>
+
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference = 'Stop'; $p = '$(ThunderstoreSourceDir)manifest.json'; $q = [char]34; $pattern = $q + 'version_number' + $q + '\s*:\s*' + $q + '[^' + $q + ']+' + $q; $replacement = $q + 'version_number' + $q + ': ' + $q + '$(ThunderstorePackageVersion)' + $q; $text = Get-Content -Raw -LiteralPath $p; $text = [regex]::Replace($text, $pattern, $replacement); Set-Content -NoNewline -Encoding utf8 -LiteralPath $p -Value $text&quot;" />
+
+    <RemoveDir Directories="$(ThunderstoreStagingDir)" />
+    <MakeDir Directories="$(ThunderstoreStagingDir);$(PackageOutputDir)" />
+
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ThunderstoreStagingDir)" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\README.md" DestinationFiles="$(ThunderstoreStagingDir)README.md" />
+    <Copy SourceFiles="$(ThunderstoreSourceDir)CHANGELOG.md;$(ThunderstoreSourceDir)manifest.json;$(ThunderstoreSourceDir)icon.png"
+          DestinationFolder="$(ThunderstoreStagingDir)" />
+
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;if (Test-Path -LiteralPath '$(ThunderstoreZip)') { Remove-Item -LiteralPath '$(ThunderstoreZip)' -Force }; Compress-Archive -LiteralPath '$(ThunderstoreStagingDir)$(AssemblyName).dll','$(ThunderstoreStagingDir)README.md','$(ThunderstoreStagingDir)CHANGELOG.md','$(ThunderstoreStagingDir)manifest.json','$(ThunderstoreStagingDir)icon.png' -DestinationPath '$(ThunderstoreZip)' -Force&quot;" />
+    <Message Importance="High" Text="Created Thunderstore package: $(ThunderstoreZip)" />
   </Target>
 </Project>
