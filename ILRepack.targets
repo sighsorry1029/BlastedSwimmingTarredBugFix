@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <Target Name="ILRepacker"
+          AfterTargets="Build"
+          Condition="'$(DesignTimeBuild)' != 'true' and Exists('$(MSBuildProjectDirectory)/Libs/ServerSync.dll')">
+    <ItemGroup>
+      <InputAssemblies Include="$(TargetPath)" />
+      <InputAssemblies Include="$(MSBuildProjectDirectory)/Libs/ServerSync.dll" />
+    </ItemGroup>
+    <ILRepack Parallel="true"
+              DebugInfo="true"
+              Internalize="true"
+              InputAssemblies="@(InputAssemblies)"
+              OutputFile="$(TargetPath)"
+              TargetKind="SameAsPrimaryAssembly"
+              LibraryPath="$(TargetDir);$(BEPINEX_CORE);$(VALHEIM_MANAGED)" />
+  </Target>
+</Project>

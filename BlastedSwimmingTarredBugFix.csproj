@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AssemblyName>BlastedSwimmingTarredBugFix</AssemblyName>
+    <RootNamespace>BlastedSwimmingTarredBugFix</RootNamespace>
+    <Authors>sighsorry</Authors>
+    <Company>sighsorry</Company>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <InformationalVersion>1.0.0</InformationalVersion>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3277</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+
+  <!--
+    Set VALHEIM_MANAGED to your Valheim managed folder, for example:
+    Windows Steam:  C:\Program Files (x86)\Steam\steamapps\common\Valheim\valheim_Data\Managed
+    Linux Steam:    ~/.steam/steam/steamapps/common/Valheim/valheim_Data/Managed
+
+    For BepInEx references, either copy BepInEx.dll and 0Harmony.dll into Libs,
+    or adjust the HintPath values below to your BepInEx/core folder.
+  -->
+  <PropertyGroup>
+    <DefaultWindowsSteamValheimManaged>C:\Program Files (x86)\Steam\steamapps\common\Valheim\valheim_Data\Managed</DefaultWindowsSteamValheimManaged>
+    <DefaultWindowsSteamBepInExCore>C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\core</DefaultWindowsSteamBepInExCore>
+    <VALHEIM_MANAGED Condition="'$(VALHEIM_MANAGED)' == '' and Exists('$(DefaultWindowsSteamValheimManaged)\assembly_valheim.dll')">$(DefaultWindowsSteamValheimManaged)</VALHEIM_MANAGED>
+    <BEPINEX_CORE Condition="'$(BEPINEX_CORE)' == '' and Exists('$(DefaultWindowsSteamBepInExCore)\BepInEx.dll')">$(DefaultWindowsSteamBepInExCore)</BEPINEX_CORE>
+    <VALHEIM_MANAGED Condition="'$(VALHEIM_MANAGED)' == ''">Libs</VALHEIM_MANAGED>
+    <BEPINEX_CORE Condition="'$(BEPINEX_CORE)' == ''">Libs</BEPINEX_CORE>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="assembly_valheim">
+      <HintPath>$(VALHEIM_MANAGED)/assembly_valheim.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(VALHEIM_MANAGED)/UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(VALHEIM_MANAGED)/UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.PhysicsModule">
+      <HintPath>$(VALHEIM_MANAGED)/UnityEngine.PhysicsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BepInEx">
+      <HintPath>$(BEPINEX_CORE)/BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(BEPINEX_CORE)/0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ServerSync">
+      <HintPath>Libs/ServerSync.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ILRepack.Lib.MSBuild.Task" Version="2.0.44.1">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+</Project>
