@@ -43,3 +43,6 @@ DebugLogging = false
 `BoundsPadding` adds a small margin to liquid/target bounds checks. Keep the default unless legitimate shallow water or tar is rejected.
 
 `DebugLogging` logs rejected liquid updates and stale purges. Leave it off during normal play.
+
+## Github
+https://github.com/sighsorry1029/BlastedSwimmingTarredBugFix

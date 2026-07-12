@@ -17,7 +17,7 @@ namespace BlastedSwimmingTarredBugFix
     {
         public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
         public const string ModName = "BlastedSwimmingTarredBugFix";
-        public const string ModVersion = "1.0.1";
+        public const string ModVersion = "1.0.3";
 
         internal static ManualLogSource Log = null!;
         internal static ConfigEntry<bool> ServerConfigLocked = null!;
@@ -73,6 +73,8 @@ namespace BlastedSwimmingTarredBugFix
     {
         private const float NoLiquidLevel = -10000f;
         private const float NoLiquidThreshold = -9999f;
+        private const float ActualOverlapPadding = 0.35f;
+        private const float PlayerRecoveryProbeInterval = 0.5f;
         private const float RejectedLogInterval = 1f;
         private const string WaterVolumeLayerName = "WaterVolume";
         private static readonly Collider[] ProbeBuffer = new Collider[256];
@@ -96,6 +98,7 @@ namespace BlastedSwimmingTarredBugFix
         private static readonly MethodInfo? LiquidSurfaceGetLiquidType = AccessTools.Method(typeof(LiquidSurface), "GetLiquidType");
 
         private static int _waterVolumeMask;
+        private static float _nextPlayerRecoveryProbeTime;
 
         private enum RejectReason
         {
@@ -144,8 +147,10 @@ namespace BlastedSwimmingTarredBugFix
             }
         }
 
-        internal static bool ShouldRejectLiquidLevel(Component target, float level, LiquidType type, Component liquidObj)
+        internal static bool ShouldRejectLiquidLevel(Component target, float level, LiquidType type, Component liquidObj, out bool shouldClearTarget)
         {
+            shouldClearTarget = false;
+
             if (!LiquidStuckFixPlugin.Enabled.Value)
             {
                 return false;
@@ -184,11 +189,46 @@ namespace BlastedSwimmingTarredBugFix
 
             if (!SourceStillTouchesTarget(liquidObj, target, type))
             {
+                shouldClearTarget = !HasActualLiquidOverlap(target, type);
                 LogRejectedLiquidLevel(target, level, type, liquidObj, RejectReason.SourceNoLongerOverlapsTarget);
                 return true;
             }
 
             return false;
+        }
+
+        internal static void RecoverLocalPlayerLiquidState(Character character)
+        {
+            if (!LiquidStuckFixPlugin.Enabled.Value || IsUnityNull(character) || !(character is Player player))
+            {
+                return;
+            }
+
+            if (IsUnityNull(Player.m_localPlayer) || player != Player.m_localPlayer || player.IsTeleporting())
+            {
+                return;
+            }
+
+            float current = GetFloat(CharacterLiquidLevel, player, NoLiquidLevel);
+            if (current <= NoLiquidThreshold)
+            {
+                return;
+            }
+
+            float now = Time.realtimeSinceStartup;
+            if (now < _nextPlayerRecoveryProbeTime)
+            {
+                return;
+            }
+
+            _nextPlayerRecoveryProbeTime = now + PlayerRecoveryProbeInterval;
+            if (HasActualLiquidOverlap(player, LiquidType.All))
+            {
+                return;
+            }
+
+            ClearCharacter(player, LiquidType.All, resetCounter: true, forceStopSwimming: true);
+            DebugLog($"Recovered stale local player liquid state: {SafeName(player)}");
         }
 
         internal static void PurgeStaleEntries(Component source, LiquidType sourceType)
@@ -426,11 +466,11 @@ namespace BlastedSwimmingTarredBugFix
             if (!TryGetExpandedTargetBounds(target, out Bounds targetBounds))
             {
                 Vector3 pos = target.transform.position;
-                int hits = Physics.OverlapSphereNonAlloc(pos, 1.0f + GetBoundsPadding(), ProbeBuffer, mask, QueryTriggerInteraction.Collide);
+                int hits = Physics.OverlapSphereNonAlloc(pos, 1.0f + ActualOverlapPadding, ProbeBuffer, mask, QueryTriggerInteraction.Collide);
                 return AnyHitMatchesCurrentLiquid(hits, requestedType, null);
             }
 
-            float padding = GetBoundsPadding();
+            float padding = ActualOverlapPadding;
             targetBounds.Expand(padding * 2f);
             int count = Physics.OverlapBoxNonAlloc(targetBounds.center, targetBounds.extents, ProbeBuffer, Quaternion.identity, mask, QueryTriggerInteraction.Collide);
             return AnyHitMatchesCurrentLiquid(count, requestedType, targetBounds);
@@ -469,7 +509,7 @@ namespace BlastedSwimmingTarredBugFix
                     return true;
                 }
 
-                float padding = GetBoundsPadding();
+                float padding = ActualOverlapPadding;
                 sourceBounds.Expand(padding * 2f);
                 if (sourceBounds.Intersects(targetBounds.Value))
                 {
@@ -914,8 +954,13 @@ namespace BlastedSwimmingTarredBugFix
         {
             try
             {
-                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj))
+                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj, out bool shouldClearTarget))
                 {
+                    if (shouldClearTarget)
+                    {
+                        LiquidGuard.ClearTargetLiquid(__instance, type, resetCounter: true, forceStopSwimming: true);
+                    }
+
                     return false;
                 }
             }
@@ -935,8 +980,13 @@ namespace BlastedSwimmingTarredBugFix
         {
             try
             {
-                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj))
+                if (LiquidGuard.ShouldRejectLiquidLevel(__instance, level, type, liquidObj, out bool shouldClearTarget))
                 {
+                    if (shouldClearTarget)
+                    {
+                        LiquidGuard.ClearTargetLiquid(__instance, type, resetCounter: true, forceStopSwimming: false);
+                    }
+
                     return false;
                 }
             }
@@ -1015,6 +1065,22 @@ namespace BlastedSwimmingTarredBugFix
         private static bool Prefix(Floating __instance, LiquidType type, ref int __result)
         {
             return LiquidGuard.SafeDecrement(__instance, type, ref __result);
+        }
+    }
+
+    [HarmonyPatch(typeof(Character), "UpdateWater")]
+    internal static class CharacterUpdateWaterPatch
+    {
+        private static void Postfix(Character __instance)
+        {
+            try
+            {
+                LiquidGuard.RecoverLocalPlayerLiquidState(__instance);
+            }
+            catch (Exception ex)
+            {
+                LiquidStuckFixPlugin.Log.LogWarning($"Character.UpdateWater recovery failed: {ex.Message}");
+            }
         }
     }
 

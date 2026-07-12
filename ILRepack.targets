@@ -17,7 +17,8 @@
   </Target>
 
   <Target Name="PackageThunderstoreRelease"
-          AfterTargets="ILRepacker"
+          AfterTargets="Build"
+          DependsOnTargets="ILRepacker"
           Condition="'$(DesignTimeBuild)' != 'true' and '$(Configuration)' == 'Release'">
     <GetAssemblyIdentity AssemblyFiles="$(TargetPath)">
       <Output TaskParameter="Assemblies" ItemName="BuiltAssemblyIdentity" />
@@ -28,7 +29,7 @@
       <ThunderstorePackageVersion>$([System.Version]::Parse('$(ThunderstoreAssemblyVersion)').ToString(3))</ThunderstorePackageVersion>
       <ThunderstoreSourceDir>$(MSBuildProjectDirectory)\Thunderstore\</ThunderstoreSourceDir>
       <ThunderstoreStagingDir>$(IntermediateOutputPath)ThunderstorePackage\</ThunderstoreStagingDir>
-      <PackageOutputDir>$(OutputPath)packages\</PackageOutputDir>
+      <PackageOutputDir>$(ThunderstoreSourceDir)</PackageOutputDir>
       <ThunderstoreZip>$(PackageOutputDir)$(AssemblyName)-$(ThunderstorePackageVersion).zip</ThunderstoreZip>
     </PropertyGroup>
 
