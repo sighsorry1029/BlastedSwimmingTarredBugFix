@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project>
+  <PropertyGroup>
+    <ILRepackDebugInfo Condition="'$(Configuration)' == 'Debug'">true</ILRepackDebugInfo>
+    <ILRepackDebugInfo Condition="'$(ILRepackDebugInfo)' == ''">false</ILRepackDebugInfo>
+  </PropertyGroup>
+
   <Target Name="ILRepacker"
           AfterTargets="Build"
           Condition="'$(DesignTimeBuild)' != 'true' and Exists('$(MSBuildProjectDirectory)/Libs/ServerSync.dll')">
@@ -8,12 +13,12 @@
       <InputAssemblies Include="$(MSBuildProjectDirectory)/Libs/ServerSync.dll" />
     </ItemGroup>
     <ILRepack Parallel="true"
-              DebugInfo="true"
+              DebugInfo="$(ILRepackDebugInfo)"
               Internalize="true"
               InputAssemblies="@(InputAssemblies)"
-               OutputFile="$(TargetPath)"
-               TargetKind="SameAsPrimaryAssembly"
-               LibraryPath="$(TargetDir);$(BEPINEX_CORE);$(VALHEIM_MANAGED)" />
+              OutputFile="$(TargetPath)"
+              TargetKind="SameAsPrimaryAssembly"
+              LibraryPath="$(TargetDir);$(BEPINEX_CORE);$(VALHEIM_MANAGED)" />
   </Target>
 
   <Target Name="PackageThunderstoreRelease"
@@ -33,17 +38,19 @@
       <ThunderstoreZip>$(PackageOutputDir)$(AssemblyName)-$(ThunderstorePackageVersion).zip</ThunderstoreZip>
     </PropertyGroup>
 
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference = 'Stop'; $p = '$(ThunderstoreSourceDir)manifest.json'; $q = [char]34; $pattern = $q + 'version_number' + $q + '\s*:\s*' + $q + '[^' + $q + ']+' + $q; $replacement = $q + 'version_number' + $q + ': ' + $q + '$(ThunderstorePackageVersion)' + $q; $text = Get-Content -Raw -LiteralPath $p; $text = [regex]::Replace($text, $pattern, $replacement); Set-Content -NoNewline -Encoding utf8 -LiteralPath $p -Value $text&quot;" />
-
     <RemoveDir Directories="$(ThunderstoreStagingDir)" />
     <MakeDir Directories="$(ThunderstoreStagingDir);$(PackageOutputDir)" />
 
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference = 'Stop'; $p = '$(ThunderstoreSourceDir)manifest.json'; $q = [char]34; $pattern = $q + 'version_number' + $q + '\s*:\s*' + $q + '[^' + $q + ']+' + $q; $text = [System.IO.File]::ReadAllText($p); $matches = [regex]::Matches($text, $pattern); if ($matches.Count -ne 1) { throw ('Expected exactly one version_number in ' + $p + ', found ' + $matches.Count) }; $replacement = $q + 'version_number' + $q + ': ' + $q + '$(ThunderstorePackageVersion)' + $q; $text = [regex]::Replace($text, $pattern, $replacement); $manifest = $text | ConvertFrom-Json; if ([string]$manifest.version_number -ne '$(ThunderstorePackageVersion)') { throw ('Thunderstore manifest version mismatch: ' + [string]$manifest.version_number) }; [System.IO.File]::WriteAllText($p, $text, [System.Text.UTF8Encoding]::new($false))&quot;" />
+    <Message Importance="High" Text="Synced Thunderstore manifest version: $(ThunderstorePackageVersion)" />
+
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ThunderstoreStagingDir)" />
     <Copy SourceFiles="$(MSBuildProjectDirectory)\README.md" DestinationFiles="$(ThunderstoreStagingDir)README.md" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\LICENSE" DestinationFiles="$(ThunderstoreStagingDir)LICENSE" />
     <Copy SourceFiles="$(ThunderstoreSourceDir)CHANGELOG.md;$(ThunderstoreSourceDir)manifest.json;$(ThunderstoreSourceDir)icon.png"
           DestinationFolder="$(ThunderstoreStagingDir)" />
 
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;if (Test-Path -LiteralPath '$(ThunderstoreZip)') { Remove-Item -LiteralPath '$(ThunderstoreZip)' -Force }; Compress-Archive -LiteralPath '$(ThunderstoreStagingDir)$(AssemblyName).dll','$(ThunderstoreStagingDir)README.md','$(ThunderstoreStagingDir)CHANGELOG.md','$(ThunderstoreStagingDir)manifest.json','$(ThunderstoreStagingDir)icon.png' -DestinationPath '$(ThunderstoreZip)' -Force&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;if (Test-Path -LiteralPath '$(ThunderstoreZip)') { Remove-Item -LiteralPath '$(ThunderstoreZip)' -Force }; Compress-Archive -LiteralPath '$(ThunderstoreStagingDir)$(AssemblyName).dll','$(ThunderstoreStagingDir)README.md','$(ThunderstoreStagingDir)LICENSE','$(ThunderstoreStagingDir)CHANGELOG.md','$(ThunderstoreStagingDir)manifest.json','$(ThunderstoreStagingDir)icon.png' -DestinationPath '$(ThunderstoreZip)' -Force&quot;" />
     <Message Importance="High" Text="Created Thunderstore package: $(ThunderstoreZip)" />
   </Target>
 </Project>

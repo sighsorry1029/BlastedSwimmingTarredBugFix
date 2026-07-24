@@ -13,11 +13,15 @@ using Object = UnityEngine.Object;
 namespace BlastedSwimmingTarredBugFix
 {
     [BepInPlugin(ModGuid, ModName, ModVersion)]
+    [BepInDependency(MyPitsDontLeakGuid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(ScenicGuid, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     {
         public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
         public const string ModName = "BlastedSwimmingTarredBugFix";
-        public const string ModVersion = "1.0.3";
+        public const string ModVersion = "1.1.1";
+        internal const string MyPitsDontLeakGuid = "Azumatt.MyPitsDontLeak";
+        internal const string ScenicGuid = "redseiko.valheim.scenic";
 
         internal static ManualLogSource Log = null!;
         internal static ConfigEntry<bool> ServerConfigLocked = null!;
@@ -43,12 +47,13 @@ namespace BlastedSwimmingTarredBugFix
             _ = ConfigSync.AddLockingConfigEntry(ServerConfigLocked);
 
             Enabled = ConfigEntry("General", "Enabled", true,
-                "Enable all stale water/tar state protections. Disable to pass vanilla liquid behavior through.");
+                "Enable all integrated runtime protections. Disable to pass patched game methods through with vanilla behavior.");
             BoundsPadding = ConfigEntry("General", "BoundsPadding", 0.75f,
                 "Meters added to liquid source and target bounds while validating stale water/tar state. Raise slightly if legitimate shallow liquid is rejected.");
             DebugLogging = ConfigEntry("Debug", "DebugLogging", false,
                 "Log rejected liquid updates and purged stale entries. Keep disabled during normal play.", synchronizedSetting: false);
 
+            RuntimePatchCompatibility.Initialize();
             _harmony = new Harmony(ModGuid);
             _harmony.PatchAll();
             Log.LogInfo($"{ModName} {ModVersion} loaded");
@@ -166,7 +171,8 @@ namespace BlastedSwimmingTarredBugFix
                 return false; // Unknown/modded callers are left alone by default.
             }
 
-            if (!IsRecognizedLiquidSource(liquidObj))
+            Component? liquidSource = TryGetLiquidSourceComponent(liquidObj);
+            if (IsUnityNull(liquidSource))
             {
                 return false;
             }
@@ -187,7 +193,7 @@ namespace BlastedSwimmingTarredBugFix
                 }
             }
 
-            if (!SourceStillTouchesTarget(liquidObj, target, type))
+            if (!SourceStillTouchesTarget(liquidSource!, target, type))
             {
                 shouldClearTarget = !HasActualLiquidOverlap(target, type);
                 LogRejectedLiquidLevel(target, level, type, liquidObj, RejectReason.SourceNoLongerOverlapsTarget);
@@ -363,10 +369,11 @@ namespace BlastedSwimmingTarredBugFix
 
             float water = GetFloat(CharacterWaterLevel, character, NoLiquidLevel);
             float tar = GetFloat(CharacterTarLevel, character, NoLiquidLevel);
-            SetFloat(CharacterLiquidLevel, character, Mathf.Max(water, tar));
+            float liquid = Mathf.Max(water, tar);
+            SetFloat(CharacterLiquidLevel, character, liquid);
             SetFloat(CharacterCachedLiquidDepth, character, 0f);
 
-            if (forceStopSwimming)
+            if (forceStopSwimming && liquid <= NoLiquidThreshold)
             {
                 float oldTimer = GetFloat(CharacterSwimTimer, character, 999f);
                 SetFloat(CharacterSwimTimer, character, Mathf.Max(oldTimer, 1f));
@@ -406,7 +413,7 @@ namespace BlastedSwimmingTarredBugFix
                 return false;
             }
 
-            if (!TryGetExpandedSourceBounds(source, out Bounds sourceBounds))
+            if (!TryGetSourceBounds(source, out Bounds sourceBounds))
             {
                 return true; // Cannot validate safely, so do not break unknown source setups.
             }
@@ -463,7 +470,7 @@ namespace BlastedSwimmingTarredBugFix
                 return true; // Avoid false clears if the layer cannot be found.
             }
 
-            if (!TryGetExpandedTargetBounds(target, out Bounds targetBounds))
+            if (!TryGetTargetBounds(target, out Bounds targetBounds))
             {
                 Vector3 pos = target.transform.position;
                 int hits = Physics.OverlapSphereNonAlloc(pos, 1.0f + ActualOverlapPadding, ProbeBuffer, mask, QueryTriggerInteraction.Collide);
@@ -478,6 +485,11 @@ namespace BlastedSwimmingTarredBugFix
 
         private static bool AnyHitMatchesCurrentLiquid(int count, LiquidType requestedType, Bounds? targetBounds)
         {
+            if (count >= ProbeBuffer.Length)
+            {
+                return true; // A full NonAlloc buffer cannot prove that no matching liquid collider exists.
+            }
+
             int safeCount = Math.Min(count, ProbeBuffer.Length);
             for (int i = 0; i < safeCount; ++i)
             {
@@ -487,7 +499,7 @@ namespace BlastedSwimmingTarredBugFix
                     continue;
                 }
 
-                Component? source = TryGetLiquidSourceFromCollider(hit);
+                Component? source = TryGetLiquidSourceComponent(hit);
                 if (IsUnityNull(source))
                 {
                     continue;
@@ -504,7 +516,7 @@ namespace BlastedSwimmingTarredBugFix
                     return true;
                 }
 
-                if (!TryGetExpandedSourceBounds(source!, out Bounds sourceBounds))
+                if (!TryGetSourceBounds(source!, out Bounds sourceBounds))
                 {
                     return true;
                 }
@@ -552,7 +564,7 @@ namespace BlastedSwimmingTarredBugFix
 
         private static bool SourceBoundsContainPoint(Component source, Vector3 point)
         {
-            if (!TryGetExpandedSourceBounds(source, out Bounds bounds))
+            if (!TryGetSourceBounds(source, out Bounds bounds))
             {
                 return true;
             }
@@ -561,12 +573,12 @@ namespace BlastedSwimmingTarredBugFix
             return bounds.Contains(point);
         }
 
-        private static bool TryGetExpandedSourceBounds(Component source, out Bounds bounds)
+        private static bool TryGetSourceBounds(Component source, out Bounds bounds)
         {
             return TryGetColliderBounds(source, includeChildren: true, preferTriggerColliders: true, SourceColliderBuffer, out bounds);
         }
 
-        private static bool TryGetExpandedTargetBounds(Component target, out Bounds bounds)
+        private static bool TryGetTargetBounds(Component target, out Bounds bounds)
         {
             return TryGetColliderBounds(target, includeChildren: true, preferTriggerColliders: false, TargetColliderBuffer, out bounds);
         }
@@ -629,33 +641,6 @@ namespace BlastedSwimmingTarredBugFix
             return found;
         }
 
-        private static Component? TryGetLiquidSourceFromCollider(Collider collider)
-        {
-            if (IsUnityNull(collider))
-            {
-                return null;
-            }
-
-            WaterVolume? waterVolume = collider.GetComponent<WaterVolume>() ?? collider.GetComponentInParent<WaterVolume>() ?? collider.GetComponentInChildren<WaterVolume>();
-            if (!IsUnityNull(waterVolume))
-            {
-                return waterVolume;
-            }
-
-            LiquidSurface? liquidSurface = collider.GetComponent<LiquidSurface>() ?? collider.GetComponentInParent<LiquidSurface>() ?? collider.GetComponentInChildren<LiquidSurface>();
-            if (!IsUnityNull(liquidSurface))
-            {
-                return liquidSurface;
-            }
-
-            return null;
-        }
-
-        private static bool IsRecognizedLiquidSource(Component source)
-        {
-            return !IsUnityNull(TryGetLiquidSourceComponent(source));
-        }
-
         private static Component? TryGetLiquidSourceComponent(Component source)
         {
             if (IsUnityNull(source))
@@ -683,7 +668,7 @@ namespace BlastedSwimmingTarredBugFix
             return null;
         }
 
-        private static LiquidType? TryGetSourceLiquidType(Component source)
+        internal static LiquidType? TryGetSourceLiquidType(Component source)
         {
             Component? liquidSource = TryGetLiquidSourceComponent(source);
             if (IsUnityNull(liquidSource))
@@ -713,12 +698,7 @@ namespace BlastedSwimmingTarredBugFix
                 // Fall back below.
             }
 
-            return LiquidType.Tar;
-        }
-
-        internal static LiquidType GetSourceLiquidTypeOrDefault(Component source, LiquidType fallback)
-        {
-            return TryGetSourceLiquidType(source) ?? fallback;
+            return null;
         }
 
         private static bool LiquidTypeMatches(LiquidType requested, LiquidType source)
@@ -771,17 +751,24 @@ namespace BlastedSwimmingTarredBugFix
 
         private static int[]? GetLiquidCounters(object target)
         {
-            if (target is Character character && !IsUnityNull(character))
+            try
             {
-                return CharacterLiquids?.GetValue(character) as int[];
-            }
+                if (target is Character character && !IsUnityNull(character))
+                {
+                    return CharacterLiquids?.GetValue(character) as int[];
+                }
 
-            if (target is Floating floating && !IsUnityNull(floating))
+                if (target is Floating floating && !IsUnityNull(floating))
+                {
+                    return FloatingLiquids?.GetValue(floating) as int[];
+                }
+
+                return null;
+            }
+            catch
             {
-                return FloatingLiquids?.GetValue(floating) as int[];
+                return null;
             }
-
-            return null;
         }
 
         private static void ZeroLiquidCounters(object target, LiquidType type)
@@ -1022,8 +1009,11 @@ namespace BlastedSwimmingTarredBugFix
         {
             try
             {
-                LiquidType type = LiquidGuard.GetSourceLiquidTypeOrDefault(__instance, LiquidType.Tar);
-                LiquidGuard.PurgeStaleEntries(__instance, type);
+                LiquidType? type = LiquidGuard.TryGetSourceLiquidType(__instance);
+                if (type.HasValue)
+                {
+                    LiquidGuard.PurgeStaleEntries(__instance, type.Value);
+                }
             }
             catch (Exception ex)
             {
@@ -1087,9 +1077,9 @@ namespace BlastedSwimmingTarredBugFix
     [HarmonyPatch(typeof(Player), "TeleportTo")]
     internal static class PlayerTeleportToPatch
     {
-        private static void Prefix(Player __instance)
+        private static void Postfix(Player __instance, bool __result)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value)
+            if (!LiquidStuckFixPlugin.Enabled.Value || !__result)
             {
                 return;
             }
