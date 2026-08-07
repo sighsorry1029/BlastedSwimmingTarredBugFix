@@ -2,75 +2,83 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
-using BepInEx;
-using BepInEx.Configuration;
-using BepInEx.Logging;
 using HarmonyLib;
-using ServerSync;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
 namespace BlastedSwimmingTarredBugFix
 {
-    [BepInPlugin(ModGuid, ModName, ModVersion)]
-    [BepInDependency(MyPitsDontLeakGuid, BepInDependency.DependencyFlags.SoftDependency)]
-    [BepInDependency(ScenicGuid, BepInDependency.DependencyFlags.SoftDependency)]
-    public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
+    internal static class LiquidStateModule
     {
-        public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
-        public const string ModName = "BlastedSwimmingTarredBugFix";
-        public const string ModVersion = "1.1.1";
-        internal const string MyPitsDontLeakGuid = "Azumatt.MyPitsDontLeak";
-        internal const string ScenicGuid = "redseiko.valheim.scenic";
-
-        internal static ManualLogSource Log = null!;
-        internal static ConfigEntry<bool> ServerConfigLocked = null!;
-        internal static ConfigEntry<bool> Enabled = null!;
-        internal static ConfigEntry<float> BoundsPadding = null!;
-        internal static ConfigEntry<bool> DebugLogging = null!;
-        private static readonly ConfigSync ConfigSync = new ConfigSync(ModGuid)
+        private static readonly Type[] PatchTypes =
         {
-            DisplayName = ModName,
-            CurrentVersion = ModVersion,
-            MinimumRequiredVersion = ModVersion,
-            ModRequired = true
+            typeof(CharacterSetLiquidLevelPatch),
+            typeof(FloatingSetLiquidLevelPatch),
+            typeof(WaterVolumeUpdateFloatersPatch),
+            typeof(LiquidSurfaceUpdateFloatersPatch),
+            typeof(CharacterIncrementPatch),
+            typeof(CharacterDecrementPatch),
+            typeof(FloatingIncrementPatch),
+            typeof(FloatingDecrementPatch),
+            typeof(CharacterUpdateWaterPatch),
+            typeof(PlayerTeleportToPatch)
         };
 
-        private Harmony? _harmony;
+        private static bool _installed;
 
-        private void Awake()
+        internal static bool TryInstall(Harmony harmony)
         {
-            Log = Logger;
+            if (_installed)
+            {
+                return true;
+            }
 
-            ServerConfigLocked = Config.Bind("General", "LockConfiguration", true,
-                "If true, synced configuration is locked and can only be changed by the server.");
-            _ = ConfigSync.AddLockingConfigEntry(ServerConfigLocked);
+            try
+            {
+                foreach (Type patchType in PatchTypes)
+                {
+                    harmony.CreateClassProcessor(patchType).Patch();
+                }
 
-            Enabled = ConfigEntry("General", "Enabled", true,
-                "Enable all integrated runtime protections. Disable to pass patched game methods through with vanilla behavior.");
-            BoundsPadding = ConfigEntry("General", "BoundsPadding", 0.75f,
-                "Meters added to liquid source and target bounds while validating stale water/tar state. Raise slightly if legitimate shallow liquid is rejected.");
-            DebugLogging = ConfigEntry("Debug", "DebugLogging", false,
-                "Log rejected liquid updates and purged stale entries. Keep disabled during normal play.", synchronizedSetting: false);
+                _installed = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                bool rollbackComplete = LiquidStuckFixPlugin.TryUnpatch(
+                    harmony,
+                    "Liquid state compatibility rollback");
 
-            RuntimePatchCompatibility.Initialize();
-            _harmony = new Harmony(ModGuid);
-            _harmony.PatchAll();
-            Log.LogInfo($"{ModName} {ModVersion} loaded");
+                if (rollbackComplete)
+                {
+                    LiquidStuckFixPlugin.Log.LogWarning(
+                        $"Liquid state compatibility could not be installed and was rolled back: {ex.Message}");
+                }
+                else
+                {
+                    LiquidStuckFixPlugin.Log.LogError(
+                        $"Liquid state compatibility installation failed and rollback was incomplete: {ex}");
+                }
+
+                _installed = !rollbackComplete;
+                return false;
+            }
         }
 
-        private void OnDestroy()
+        internal static bool Uninstall(Harmony harmony)
         {
-            _harmony?.UnpatchSelf();
-        }
+            if (!_installed)
+            {
+                return true;
+            }
 
-        private ConfigEntry<T> ConfigEntry<T>(string group, string name, T value, string description, bool synchronizedSetting = true)
-        {
-            string syncText = synchronizedSetting ? " [Synced with Server]" : " [Not Synced with Server]";
-            ConfigEntry<T> configEntry = Config.Bind(group, name, value, description + syncText);
-            SyncedConfigEntry<T> syncedConfigEntry = ConfigSync.AddConfigEntry(configEntry);
-            syncedConfigEntry.SynchronizedConfig = synchronizedSetting;
-            return configEntry;
+            bool removed = LiquidStuckFixPlugin.TryUnpatch(harmony, "Liquid state");
+            if (removed)
+            {
+                _installed = false;
+            }
+
+            return removed;
         }
     }
 
@@ -156,7 +164,7 @@ namespace BlastedSwimmingTarredBugFix
         {
             shouldClearTarget = false;
 
-            if (!LiquidStuckFixPlugin.Enabled.Value)
+            if (!LiquidStuckFixPlugin.LiquidEnabled.Value)
             {
                 return false;
             }
@@ -205,7 +213,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static void RecoverLocalPlayerLiquidState(Character character)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value || IsUnityNull(character) || !(character is Player player))
+            if (!LiquidStuckFixPlugin.LiquidEnabled.Value || IsUnityNull(character) || !(character is Player player))
             {
                 return;
             }
@@ -239,7 +247,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static void PurgeStaleEntries(Component source, LiquidType sourceType)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value || IsUnityNull(source))
+            if (!LiquidStuckFixPlugin.LiquidEnabled.Value || IsUnityNull(source))
             {
                 return;
             }
@@ -301,7 +309,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static bool SafeIncrement(object target, LiquidType type, ref int result)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value)
+            if (!LiquidStuckFixPlugin.LiquidEnabled.Value)
             {
                 return true;
             }
@@ -320,7 +328,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static bool SafeDecrement(object target, LiquidType type, ref int result)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value)
+            if (!LiquidStuckFixPlugin.LiquidEnabled.Value)
             {
                 return true;
             }
@@ -1079,7 +1087,7 @@ namespace BlastedSwimmingTarredBugFix
     {
         private static void Postfix(Player __instance, bool __result)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value || !__result)
+            if (!LiquidStuckFixPlugin.LiquidEnabled.Value || !__result)
             {
                 return;
             }

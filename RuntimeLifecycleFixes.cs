@@ -35,6 +35,240 @@ namespace BlastedSwimmingTarredBugFix
         }
     }
 
+    internal static class LiquidVolumeLifetimeInstaller
+    {
+        private static bool _installed;
+
+        internal static void TryInstall(Harmony harmony)
+        {
+            if (_installed || RuntimePatchCompatibility.MyPitsDontLeakLoaded)
+            {
+                return;
+            }
+
+            MethodInfo? awake = AccessTools.DeclaredMethod(typeof(LiquidVolume), "Awake", Type.EmptyTypes);
+            MethodInfo? onDestroy = AccessTools.DeclaredMethod(typeof(LiquidVolume), "OnDestroy", Type.EmptyTypes);
+            MethodInfo? awakeTranspiler = AccessTools.DeclaredMethod(
+                typeof(LiquidVolumeAwakeLifetimePatch), nameof(LiquidVolumeAwakeLifetimePatch.Transpiler));
+            MethodInfo? onDestroyTranspiler = AccessTools.DeclaredMethod(
+                typeof(LiquidVolumeOnDestroyLifetimePatch), nameof(LiquidVolumeOnDestroyLifetimePatch.Transpiler));
+
+            if (awake == null || onDestroy == null || awakeTranspiler == null || onDestroyTranspiler == null)
+            {
+                LiquidStuckFixPlugin.Log.LogWarning(
+                    "LiquidVolume lifetime compatibility skipped: one or more required methods were not found.");
+                return;
+            }
+
+            try
+            {
+                harmony.Patch(
+                    awake,
+                    transpiler: new HarmonyMethod(awakeTranspiler));
+                harmony.Patch(
+                    onDestroy,
+                    transpiler: new HarmonyMethod(onDestroyTranspiler));
+
+                _installed = true;
+                LiquidStuckFixPlugin.Log.LogInfo("Installed LiquidVolume lifetime compatibility.");
+            }
+            catch (Exception ex)
+            {
+                SafeUnpatch(harmony, awake, awakeTranspiler);
+                SafeUnpatch(harmony, onDestroy, onDestroyTranspiler);
+
+                bool rollbackComplete =
+                    !IsPatchInstalled(awake, awakeTranspiler) &&
+                    !IsPatchInstalled(onDestroy, onDestroyTranspiler);
+                if (!rollbackComplete)
+                {
+                    TryUnpatchSelf(harmony);
+                    rollbackComplete =
+                        !IsPatchInstalled(awake, awakeTranspiler) &&
+                        !IsPatchInstalled(onDestroy, onDestroyTranspiler);
+                }
+
+                if (rollbackComplete)
+                {
+                    LiquidStuckFixPlugin.Log.LogWarning(
+                        $"LiquidVolume lifetime compatibility was rolled back after an installation failure: {ex.Message}");
+                }
+                else
+                {
+                    LiquidStuckFixPlugin.Log.LogError(
+                        $"LiquidVolume lifetime compatibility installation failed and rollback was incomplete: {ex}");
+                }
+
+                _installed = !rollbackComplete;
+            }
+        }
+
+        internal static void ResetInstallationState()
+        {
+            _installed = false;
+        }
+
+        private static void SafeUnpatch(Harmony harmony, MethodBase original, MethodInfo patch)
+        {
+            try
+            {
+                harmony.Unpatch(original, patch);
+            }
+            catch
+            {
+                // Installation already failed; continue rolling back the remaining patch.
+            }
+        }
+
+        private static bool IsPatchInstalled(MethodBase original, MethodInfo expectedPatch)
+        {
+            Patches? patchInfo = Harmony.GetPatchInfo(original);
+            if (patchInfo == null)
+            {
+                return false;
+            }
+
+            return ContainsPatch(patchInfo.Transpilers, expectedPatch);
+        }
+
+        private static bool ContainsPatch(IEnumerable<Patch> patches, MethodInfo expectedPatch)
+        {
+            foreach (Patch patch in patches)
+            {
+                MethodInfo installedPatch = patch.PatchMethod;
+                if (ReferenceEquals(installedPatch, expectedPatch) || installedPatch.Equals(expectedPatch))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void TryUnpatchSelf(Harmony harmony)
+        {
+            try
+            {
+                harmony.UnpatchSelf();
+            }
+            catch
+            {
+                // Verification by the caller determines whether fallback rollback succeeded.
+            }
+        }
+    }
+
+    internal static class SceneCleanupInstaller
+    {
+        private static bool _installed;
+
+        internal static void TryInstall(Harmony harmony)
+        {
+            if (_installed || RuntimePatchCompatibility.ScenicLoaded)
+            {
+                return;
+            }
+
+            MethodInfo? removeObjects = AccessTools.DeclaredMethod(
+                typeof(ZNetScene),
+                "RemoveObjects",
+                new[] { typeof(List<ZDO>), typeof(List<ZDO>) });
+            FieldInfo? instances = AccessTools.Field(typeof(ZNetScene), "m_instances");
+            MethodInfo? prefix = AccessTools.DeclaredMethod(
+                typeof(ZNetSceneRemoveObjectsPatch), nameof(ZNetSceneRemoveObjectsPatch.Prefix));
+
+            if (removeObjects == null || instances == null || prefix == null)
+            {
+                LiquidStuckFixPlugin.Log.LogWarning(
+                    "Integrated scene cleanup skipped: one or more required ZNetScene members were not found.");
+                return;
+            }
+
+            try
+            {
+                harmony.Patch(
+                    removeObjects,
+                    prefix: new HarmonyMethod(prefix));
+
+                _installed = true;
+                LiquidStuckFixPlugin.Log.LogInfo("Installed integrated scene cleanup compatibility.");
+            }
+            catch (Exception ex)
+            {
+                SafeUnpatch(harmony, removeObjects, prefix);
+                bool rollbackComplete = !IsPatchInstalled(removeObjects, prefix);
+                if (!rollbackComplete)
+                {
+                    TryUnpatchSelf(harmony);
+                    rollbackComplete = !IsPatchInstalled(removeObjects, prefix);
+                }
+
+                if (rollbackComplete)
+                {
+                    LiquidStuckFixPlugin.Log.LogWarning(
+                        $"Integrated scene cleanup was rolled back after an installation failure: {ex.Message}");
+                }
+                else
+                {
+                    LiquidStuckFixPlugin.Log.LogError(
+                        $"Integrated scene cleanup installation failed and rollback was incomplete: {ex}");
+                }
+
+                _installed = !rollbackComplete;
+            }
+        }
+
+        internal static void ResetInstallationState()
+        {
+            _installed = false;
+            ZNetSceneRemoveObjectsPatch.ResetState();
+        }
+
+        private static void SafeUnpatch(Harmony harmony, MethodBase original, MethodInfo patch)
+        {
+            try
+            {
+                harmony.Unpatch(original, patch);
+            }
+            catch
+            {
+                // Installation already failed; continue with fallback verification.
+            }
+        }
+
+        private static bool IsPatchInstalled(MethodBase original, MethodInfo expectedPatch)
+        {
+            Patches? patchInfo = Harmony.GetPatchInfo(original);
+            if (patchInfo == null)
+            {
+                return false;
+            }
+
+            foreach (Patch patch in patchInfo.Prefixes)
+            {
+                MethodInfo installedPatch = patch.PatchMethod;
+                if (ReferenceEquals(installedPatch, expectedPatch) || installedPatch.Equals(expectedPatch))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void TryUnpatchSelf(Harmony harmony)
+        {
+            try
+            {
+                harmony.UnpatchSelf();
+            }
+            catch
+            {
+                // Verification by the caller determines whether fallback rollback succeeded.
+            }
+        }
+    }
+
     internal static class LiquidVolumeLifetime
     {
         private static readonly Type[] NativeArrayConstructorParameters =
@@ -46,12 +280,12 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static Allocator SelectAllocator()
         {
-            return LiquidStuckFixPlugin.Enabled.Value ? Allocator.Persistent : Allocator.TempJob;
+            return Allocator.Persistent;
         }
 
         internal static void DisposeRaycastHits(ref NativeArray<RaycastHit> array)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value || array.IsCreated)
+            if (array.IsCreated)
             {
                 array.Dispose();
             }
@@ -59,7 +293,7 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static void DisposeRaycastCommands(ref NativeArray<RaycastCommand> array)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value || array.IsCreated)
+            if (array.IsCreated)
             {
                 array.Dispose();
             }
@@ -76,9 +310,8 @@ namespace BlastedSwimmingTarredBugFix
 
             if (hitConstructor == null || commandConstructor == null || allocatorSelector == null)
             {
-                LiquidStuckFixPlugin.Log.LogWarning(
-                    "LiquidVolume allocator patch was not applied because required methods were not found.");
-                return codes;
+                throw new MissingMethodException(
+                    "LiquidVolume allocator patch could not find its required NativeArray members.");
             }
 
             List<int> hitAllocatorIndices = FindAllocatorIndices(codes, hitConstructor);
@@ -86,11 +319,9 @@ namespace BlastedSwimmingTarredBugFix
 
             if (hitAllocatorIndices.Count != 1 || commandAllocatorIndices.Count != 1)
             {
-                LiquidStuckFixPlugin.Log.LogWarning(
+                throw new InvalidOperationException(
                     "LiquidVolume allocator patch expected one allocation site for each NativeArray type but found " +
-                    $"{hitAllocatorIndices.Count} RaycastHit and {commandAllocatorIndices.Count} RaycastCommand sites; " +
-                    "leaving vanilla allocation unchanged.");
-                return codes;
+                    $"{hitAllocatorIndices.Count} RaycastHit and {commandAllocatorIndices.Count} RaycastCommand sites.");
             }
 
             codes[hitAllocatorIndices[0]].opcode = OpCodes.Call;
@@ -114,19 +345,17 @@ namespace BlastedSwimmingTarredBugFix
 
             if (hitDispose == null || commandDispose == null || safeHitDispose == null || safeCommandDispose == null)
             {
-                LiquidStuckFixPlugin.Log.LogWarning(
-                    "LiquidVolume disposal patch was not applied because required methods were not found.");
-                return codes;
+                throw new MissingMethodException(
+                    "LiquidVolume disposal patch could not find its required NativeArray members.");
             }
 
             List<int> hitIndices = FindCallIndices(codes, hitDispose);
             List<int> commandIndices = FindCallIndices(codes, commandDispose);
             if (hitIndices.Count != 1 || commandIndices.Count != 1)
             {
-                LiquidStuckFixPlugin.Log.LogWarning(
-                    "LiquidVolume disposal patch expected both NativeArray disposal calls; " +
-                    "leaving vanilla disposal unchanged.");
-                return codes;
+                throw new InvalidOperationException(
+                    "LiquidVolume disposal patch expected one disposal call for each NativeArray type but found " +
+                    $"{hitIndices.Count} RaycastHit and {commandIndices.Count} RaycastCommand calls.");
             }
 
             codes[hitIndices[0]].opcode = OpCodes.Call;
@@ -176,12 +405,7 @@ namespace BlastedSwimmingTarredBugFix
     [HarmonyPatch(typeof(LiquidVolume), "Awake")]
     internal static class LiquidVolumeAwakeLifetimePatch
     {
-        private static bool Prepare()
-        {
-            return !RuntimePatchCompatibility.MyPitsDontLeakLoaded;
-        }
-
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
             return LiquidVolumeLifetime.ReplaceAllocators(instructions);
         }
@@ -190,12 +414,7 @@ namespace BlastedSwimmingTarredBugFix
     [HarmonyPatch(typeof(LiquidVolume), "OnDestroy")]
     internal static class LiquidVolumeOnDestroyLifetimePatch
     {
-        private static bool Prepare()
-        {
-            return !RuntimePatchCompatibility.MyPitsDontLeakLoaded;
-        }
-
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
             return LiquidVolumeLifetime.ReplaceDisposals(instructions);
         }
@@ -206,33 +425,11 @@ namespace BlastedSwimmingTarredBugFix
     {
         private static readonly List<ZDO> RemovalBuffer = new List<ZDO>();
 
-        private static bool Prepare()
-        {
-            if (RuntimePatchCompatibility.ScenicLoaded)
-            {
-                return false;
-            }
-
-            if (AccessTools.Field(typeof(ZNetScene), "m_instances") != null)
-            {
-                return true;
-            }
-
-            LiquidStuckFixPlugin.Log.LogWarning(
-                "Integrated scene cleanup was not applied because ZNetScene.m_instances was not found.");
-            return false;
-        }
-
-        private static bool Prefix(
+        internal static bool Prefix(
             List<ZDO> currentNearObjects,
             List<ZDO> currentDistantObjects,
             Dictionary<ZDO, ZNetView> ___m_instances)
         {
-            if (!LiquidStuckFixPlugin.Enabled.Value)
-            {
-                return true;
-            }
-
             bool cleanupStarted = false;
             try
             {
@@ -276,7 +473,7 @@ namespace BlastedSwimmingTarredBugFix
                         else if (LiquidStuckFixPlugin.DebugLogging.Value)
                         {
                             LiquidStuckFixPlugin.Log.LogWarning(
-                                $"Removed mismatched ZNetScene entry without destroying its active view: " +
+                                "Removed mismatched ZNetScene entry without destroying its active view: " +
                                 $"{zdo.m_uid} -> {attachedZdo.m_uid}");
                         }
                     }
@@ -305,6 +502,11 @@ namespace BlastedSwimmingTarredBugFix
             {
                 RemovalBuffer.Clear();
             }
+        }
+
+        internal static void ResetState()
+        {
+            RemovalBuffer.Clear();
         }
 
         private static void MarkCurrentObjects(List<ZDO> objects, byte earmark)
