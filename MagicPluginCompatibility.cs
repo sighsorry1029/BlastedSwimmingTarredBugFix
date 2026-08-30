@@ -54,6 +54,9 @@ internal static class MagicPluginCompatibility
         TryInstallCapability(
             "Character registry guard",
             () => TryInstallRegistryGuard(harmony, magicAssembly, version));
+        TryInstallCapability(
+            "cosmetic peer-ZDO prevention",
+            () => MagicPluginCosmeticZdoPrevention.TryInstall(harmony, version));
     }
 
     internal static void RestoreExternalPatchesAndReset()
@@ -72,6 +75,7 @@ internal static class MagicPluginCompatibility
         _reportedProjectileRuntimeError = false;
         _reportedTeleportRuntimeError = false;
         _reportedRegistryRuntimeError = false;
+        MagicPluginCosmeticZdoPrevention.Reset();
     }
 
     private static void TryInstallProjectilePatch(Harmony harmony, Assembly magicAssembly, string version)
@@ -546,23 +550,8 @@ internal static class MagicPluginCompatibility
                 characters.RemoveAt(i);
                 if (!ReferenceEquals(character, null))
                 {
-                    TryRemoveCharacterHud(character);
+                    CreatureRemovalTracker.TryRemoveCharacterHud(character);
                 }
-            }
-        }
-        catch (Exception ex)
-        {
-            ReportRegistryRuntimeError(ex);
-        }
-    }
-
-    private static void TryRemoveCharacterHud(Character character)
-    {
-        try
-        {
-            if (EnemyHud.instance)
-            {
-                EnemyHud.instance.RemoveCharacterHud(character);
             }
         }
         catch (Exception ex)

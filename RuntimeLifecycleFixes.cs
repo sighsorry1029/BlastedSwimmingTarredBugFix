@@ -10,48 +10,30 @@ using Object = UnityEngine.Object;
 
 namespace BlastedSwimmingTarredBugFix
 {
-    internal static class RuntimePatchCompatibility
-    {
-        internal static bool MyPitsDontLeakLoaded { get; private set; }
-        internal static bool ScenicLoaded { get; private set; }
-
-        internal static void Initialize()
-        {
-            MyPitsDontLeakLoaded = Chainloader.PluginInfos.ContainsKey(LiquidStuckFixPlugin.MyPitsDontLeakGuid);
-            ScenicLoaded = Chainloader.PluginInfos.ContainsKey(LiquidStuckFixPlugin.ScenicGuid);
-
-            if (MyPitsDontLeakLoaded)
-            {
-                LiquidStuckFixPlugin.Log.LogInfo(
-                    "MyPitsDontLeak detected; skipping the integrated LiquidVolume lifetime patches.");
-            }
-
-            if (ScenicLoaded)
-            {
-                LiquidStuckFixPlugin.Log.LogWarning(
-                    "Scenic detected; skipping the integrated scene cleanup patch. " +
-                    "Remove Scenic to use the hardened built-in implementation.");
-            }
-        }
-    }
-
     internal static class LiquidVolumeLifetimeInstaller
     {
         private static bool _installed;
 
         internal static void TryInstall(Harmony harmony)
         {
-            if (_installed || RuntimePatchCompatibility.MyPitsDontLeakLoaded)
+            if (_installed)
             {
+                return;
+            }
+
+            if (Chainloader.PluginInfos.ContainsKey(LiquidStuckFixPlugin.MyPitsDontLeakGuid))
+            {
+                LiquidStuckFixPlugin.Log.LogInfo(
+                    "MyPitsDontLeak detected; skipping the integrated LiquidVolume lifetime patches.");
                 return;
             }
 
             MethodInfo? awake = AccessTools.DeclaredMethod(typeof(LiquidVolume), "Awake", Type.EmptyTypes);
             MethodInfo? onDestroy = AccessTools.DeclaredMethod(typeof(LiquidVolume), "OnDestroy", Type.EmptyTypes);
             MethodInfo? awakeTranspiler = AccessTools.DeclaredMethod(
-                typeof(LiquidVolumeAwakeLifetimePatch), nameof(LiquidVolumeAwakeLifetimePatch.Transpiler));
+                typeof(LiquidVolumeLifetime), nameof(LiquidVolumeLifetime.ReplaceAllocators));
             MethodInfo? onDestroyTranspiler = AccessTools.DeclaredMethod(
-                typeof(LiquidVolumeOnDestroyLifetimePatch), nameof(LiquidVolumeOnDestroyLifetimePatch.Transpiler));
+                typeof(LiquidVolumeLifetime), nameof(LiquidVolumeLifetime.ReplaceDisposals));
 
             if (awake == null || onDestroy == null || awakeTranspiler == null || onDestroyTranspiler == null)
             {
@@ -74,19 +56,9 @@ namespace BlastedSwimmingTarredBugFix
             }
             catch (Exception ex)
             {
-                SafeUnpatch(harmony, awake, awakeTranspiler);
-                SafeUnpatch(harmony, onDestroy, onDestroyTranspiler);
-
-                bool rollbackComplete =
-                    !IsPatchInstalled(awake, awakeTranspiler) &&
-                    !IsPatchInstalled(onDestroy, onDestroyTranspiler);
-                if (!rollbackComplete)
-                {
-                    TryUnpatchSelf(harmony);
-                    rollbackComplete =
-                        !IsPatchInstalled(awake, awakeTranspiler) &&
-                        !IsPatchInstalled(onDestroy, onDestroyTranspiler);
-                }
+                bool rollbackComplete = LiquidStuckFixPlugin.TryUnpatch(
+                    harmony,
+                    "LiquidVolume lifetime compatibility");
 
                 if (rollbackComplete)
                 {
@@ -107,55 +79,6 @@ namespace BlastedSwimmingTarredBugFix
         {
             _installed = false;
         }
-
-        private static void SafeUnpatch(Harmony harmony, MethodBase original, MethodInfo patch)
-        {
-            try
-            {
-                harmony.Unpatch(original, patch);
-            }
-            catch
-            {
-                // Installation already failed; continue rolling back the remaining patch.
-            }
-        }
-
-        private static bool IsPatchInstalled(MethodBase original, MethodInfo expectedPatch)
-        {
-            Patches? patchInfo = Harmony.GetPatchInfo(original);
-            if (patchInfo == null)
-            {
-                return false;
-            }
-
-            return ContainsPatch(patchInfo.Transpilers, expectedPatch);
-        }
-
-        private static bool ContainsPatch(IEnumerable<Patch> patches, MethodInfo expectedPatch)
-        {
-            foreach (Patch patch in patches)
-            {
-                MethodInfo installedPatch = patch.PatchMethod;
-                if (ReferenceEquals(installedPatch, expectedPatch) || installedPatch.Equals(expectedPatch))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static void TryUnpatchSelf(Harmony harmony)
-        {
-            try
-            {
-                harmony.UnpatchSelf();
-            }
-            catch
-            {
-                // Verification by the caller determines whether fallback rollback succeeded.
-            }
-        }
     }
 
     internal static class SceneCleanupInstaller
@@ -164,8 +87,16 @@ namespace BlastedSwimmingTarredBugFix
 
         internal static void TryInstall(Harmony harmony)
         {
-            if (_installed || RuntimePatchCompatibility.ScenicLoaded)
+            if (_installed)
             {
+                return;
+            }
+
+            if (Chainloader.PluginInfos.ContainsKey(LiquidStuckFixPlugin.ScenicGuid))
+            {
+                LiquidStuckFixPlugin.Log.LogWarning(
+                    "Scenic detected; skipping the integrated scene cleanup patch. " +
+                    "Remove Scenic to use the hardened built-in implementation.");
                 return;
             }
 
@@ -195,13 +126,9 @@ namespace BlastedSwimmingTarredBugFix
             }
             catch (Exception ex)
             {
-                SafeUnpatch(harmony, removeObjects, prefix);
-                bool rollbackComplete = !IsPatchInstalled(removeObjects, prefix);
-                if (!rollbackComplete)
-                {
-                    TryUnpatchSelf(harmony);
-                    rollbackComplete = !IsPatchInstalled(removeObjects, prefix);
-                }
+                bool rollbackComplete = LiquidStuckFixPlugin.TryUnpatch(
+                    harmony,
+                    "Integrated scene cleanup");
 
                 if (rollbackComplete)
                 {
@@ -222,50 +149,6 @@ namespace BlastedSwimmingTarredBugFix
         {
             _installed = false;
             ZNetSceneRemoveObjectsPatch.ResetState();
-        }
-
-        private static void SafeUnpatch(Harmony harmony, MethodBase original, MethodInfo patch)
-        {
-            try
-            {
-                harmony.Unpatch(original, patch);
-            }
-            catch
-            {
-                // Installation already failed; continue with fallback verification.
-            }
-        }
-
-        private static bool IsPatchInstalled(MethodBase original, MethodInfo expectedPatch)
-        {
-            Patches? patchInfo = Harmony.GetPatchInfo(original);
-            if (patchInfo == null)
-            {
-                return false;
-            }
-
-            foreach (Patch patch in patchInfo.Prefixes)
-            {
-                MethodInfo installedPatch = patch.PatchMethod;
-                if (ReferenceEquals(installedPatch, expectedPatch) || installedPatch.Equals(expectedPatch))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static void TryUnpatchSelf(Harmony harmony)
-        {
-            try
-            {
-                harmony.UnpatchSelf();
-            }
-            catch
-            {
-                // Verification by the caller determines whether fallback rollback succeeded.
-            }
         }
     }
 
@@ -402,25 +285,6 @@ namespace BlastedSwimmingTarredBugFix
         }
     }
 
-    [HarmonyPatch(typeof(LiquidVolume), "Awake")]
-    internal static class LiquidVolumeAwakeLifetimePatch
-    {
-        internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-        {
-            return LiquidVolumeLifetime.ReplaceAllocators(instructions);
-        }
-    }
-
-    [HarmonyPatch(typeof(LiquidVolume), "OnDestroy")]
-    internal static class LiquidVolumeOnDestroyLifetimePatch
-    {
-        internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-        {
-            return LiquidVolumeLifetime.ReplaceDisposals(instructions);
-        }
-    }
-
-    [HarmonyPatch(typeof(ZNetScene), "RemoveObjects", typeof(List<ZDO>), typeof(List<ZDO>))]
     internal static class ZNetSceneRemoveObjectsPatch
     {
         private static readonly List<ZDO> RemovalBuffer = new List<ZDO>();
@@ -469,12 +333,6 @@ namespace BlastedSwimmingTarredBugFix
                         {
                             netView.ResetZDO();
                             Object.Destroy(netView.gameObject);
-                        }
-                        else if (LiquidStuckFixPlugin.DebugLogging.Value)
-                        {
-                            LiquidStuckFixPlugin.Log.LogWarning(
-                                "Removed mismatched ZNetScene entry without destroying its active view: " +
-                                $"{zdo.m_uid} -> {attachedZdo.m_uid}");
                         }
                     }
 

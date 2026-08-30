@@ -15,7 +15,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 {
     public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
     public const string ModName = "BlastedSwimmingTarredBugFix";
-    public const string ModVersion = "1.2.0";
+    public const string ModVersion = "1.2.2";
 
     internal const string MyPitsDontLeakGuid = "Azumatt.MyPitsDontLeak";
     internal const string ScenicGuid = "redseiko.valheim.scenic";
@@ -46,7 +46,6 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     internal static ConfigEntry<bool> LockConfiguration { get; private set; } = null!;
     internal static ConfigEntry<bool> LiquidEnabled { get; private set; } = null!;
     internal static ConfigEntry<float> BoundsPadding { get; private set; } = null!;
-    internal static ConfigEntry<bool> DebugLogging { get; private set; } = null!;
 
     private void Awake()
     {
@@ -60,7 +59,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 
     private void Update()
     {
-        if (_characterLifecycleHarmony != null)
+        if (CharacterLifecycleCompatibility.IsInstalled)
         {
             CreatureRemovalTracker.Update();
         }
@@ -94,12 +93,6 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
             "BoundsPadding",
             0.75f,
             "Meters added to liquid source and target bounds while validating stale water or tar state.");
-
-        DebugLogging = Config.Bind(
-            "Diagnostics",
-            "DebugLogging",
-            false,
-            "Log rejected liquid updates, stale purges, and compatibility diagnostics. [Not Synced with Server]");
     }
 
     private ConfigEntry<T> BindSynced<T>(string section, string key, T defaultValue, string description)
@@ -116,38 +109,47 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 
     private void InstallLiquidAndSceneModules()
     {
-        RuntimePatchCompatibility.Initialize();
+        Harmony liquidHarmony = new(LiquidHarmonyId);
+        _liquidHarmony = liquidHarmony;
+        TryInitializeModule("Liquid state", () => _ = LiquidStateModule.TryInstall(liquidHarmony));
 
-        _liquidHarmony = new Harmony(LiquidHarmonyId);
-        _ = LiquidStateModule.TryInstall(_liquidHarmony);
+        Harmony liquidVolumeHarmony = new(LiquidVolumeHarmonyId);
+        _liquidVolumeHarmony = liquidVolumeHarmony;
+        TryInitializeModule(
+            "LiquidVolume lifetime compatibility",
+            () => LiquidVolumeLifetimeInstaller.TryInstall(liquidVolumeHarmony));
 
-        _liquidVolumeHarmony = new Harmony(LiquidVolumeHarmonyId);
-        LiquidVolumeLifetimeInstaller.TryInstall(_liquidVolumeHarmony);
-
-        _sceneCleanupHarmony = new Harmony(SceneCleanupHarmonyId);
-        SceneCleanupInstaller.TryInstall(_sceneCleanupHarmony);
+        Harmony sceneCleanupHarmony = new(SceneCleanupHarmonyId);
+        _sceneCleanupHarmony = sceneCleanupHarmony;
+        TryInitializeModule(
+            "Integrated scene cleanup",
+            () => SceneCleanupInstaller.TryInstall(sceneCleanupHarmony));
     }
 
     private void InstallCompatibilityModules()
     {
-        _characterLifecycleHarmony = new Harmony(CharacterLifecycleHarmonyId);
-        try
-        {
-            CharacterLifecycleCompatibility.TryInstall(_characterLifecycleHarmony);
-        }
-        catch (Exception ex)
-        {
-            Log.LogError($"Character lifecycle compatibility initialization failed safely: {ex}");
-        }
+        Harmony characterLifecycleHarmony = new(CharacterLifecycleHarmonyId);
+        _characterLifecycleHarmony = characterLifecycleHarmony;
+        TryInitializeModule(
+            "Character lifecycle compatibility",
+            () => CharacterLifecycleCompatibility.TryInstall(characterLifecycleHarmony));
 
-        _magicPluginHarmony = new Harmony(MagicPluginHarmonyId);
+        Harmony magicPluginHarmony = new(MagicPluginHarmonyId);
+        _magicPluginHarmony = magicPluginHarmony;
+        TryInitializeModule(
+            "MagicPlugin compatibility",
+            () => MagicPluginCompatibility.TryInstall(magicPluginHarmony));
+    }
+
+    private static void TryInitializeModule(string capability, Action install)
+    {
         try
         {
-            MagicPluginCompatibility.TryInstall(_magicPluginHarmony);
+            install();
         }
         catch (Exception ex)
         {
-            Log.LogError($"MagicPlugin compatibility initialization failed safely: {ex}");
+            Log.LogError($"{capability} initialization failed safely: {ex}");
         }
     }
 

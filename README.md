@@ -16,6 +16,10 @@ Defensive runtime fixes for stale liquid state, scene and Character lifecycle cl
 - MagicPlugin projectile patches repeatedly registering configuration handlers.
 - MagicPlugin summon teleport and Character registry patches reading destroyed or
   incomplete objects.
+- MagicPlugin Flame, Thunder, and Arctic staff launch cosmetics, Thunder/Arctic
+  projectile impacts, and shared iceblock destruction creating short-lived peer-owned ZDOs.
+- MagicPlugin Ice Scepter Nova rings leaving cosmetic network objects without a
+  destruction path.
 
 ## How It Works
 
@@ -39,11 +43,20 @@ Defensive runtime fixes for stale liquid state, scene and Character lifecycle cl
 ### Optional MagicPlugin interoperability
 
 When MagicPlugin is installed, each compatible fix is enabled independently only
-after its expected types, methods, fields, and Harmony patch are validated:
+after its expected types, methods, fields, Harmony patch, and cosmetic prefab graph
+are validated:
 
 - Replaces the affected `Attack.FireProjectileBurst` prefix with a guarded implementation.
 - Moves valid followed summons only after a player teleport succeeds.
 - Removes destroyed Characters before MagicPlugin reads the global registry.
+- On MagicPlugin 2.1.9 and later, probes each supported prefab graph once per scene
+  and enables only the cosmetic paths whose full suppression/replay structure still matches.
+- Keeps gameplay projectiles, Nova AOE, and Arctic iceblocks networked while
+  replaying compatible Flame/Thunder/Arctic launch and impact cosmetics locally.
+- Tags existing Staff projectile ZDOs so Flame and Lightning Wands that share those
+  projectile prefabs do not receive Staff-only launch effects.
+- Replays Ice Scepter Nova rings locally from the networked Nova AOE and gives
+  each ring the same explicit lifetime as that AOE.
 
 MagicPlugin is optional and is not a Thunderstore package dependency.
 
@@ -52,6 +65,8 @@ MagicPlugin is optional and is not a Thunderstore package dependency.
 - MyPitsDontLeak disables the integrated `LiquidVolume` lifetime module.
 - Scenic disables the integrated scene cleanup module.
 - MagicPlugin support stays inactive when the expected plugin or patch structure is absent.
+- MagicPlugin versions older than 2.1.9, and individual future-version cosmetic
+  graphs that fail validation, keep their original cosmetic ZDO behavior.
 
 ## Configuration
 
@@ -62,9 +77,6 @@ LockConfiguration = true
 [Liquid]
 Enabled = true
 BoundsPadding = 0.75
-
-[Diagnostics]
-DebugLogging = false
 ```
 
 Only the liquid settings are synchronized. Character lifecycle and compatibility

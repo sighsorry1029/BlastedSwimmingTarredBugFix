@@ -10,6 +10,8 @@ internal static class CharacterLifecycleCompatibility
 {
     private static bool _installed;
 
+    internal static bool IsInstalled => _installed;
+
     internal static void TryInstall(Harmony harmony)
     {
         if (_installed)
@@ -70,37 +72,10 @@ internal static class CharacterLifecycleCompatibility
         }
         catch (Exception ex)
         {
-            SafeUnpatch(harmony, destroyObject, trackPrefix);
-            SafeUnpatch(harmony, removeStartEffects, teardownPrefix);
-            SafeUnpatch(harmony, characterOnDestroy, characterPrefix);
-            SafeUnpatch(harmony, characterOnDestroy, characterFinalizer);
-            SafeUnpatch(harmony, sceneOnDestroy, scenePostfix);
             CreatureRemovalTracker.Clear();
-
-            bool rollbackComplete =
-                !IsPatchInstalled(destroyObject, trackPrefix) &&
-                !IsPatchInstalled(removeStartEffects, teardownPrefix) &&
-                !IsPatchInstalled(characterOnDestroy, characterPrefix) &&
-                !IsPatchInstalled(characterOnDestroy, characterFinalizer) &&
-                !IsPatchInstalled(sceneOnDestroy, scenePostfix);
-            if (!rollbackComplete)
-            {
-                try
-                {
-                    harmony.UnpatchSelf();
-                }
-                catch
-                {
-                    // The verification below determines whether the fallback rollback succeeded.
-                }
-
-                rollbackComplete =
-                    !IsPatchInstalled(destroyObject, trackPrefix) &&
-                    !IsPatchInstalled(removeStartEffects, teardownPrefix) &&
-                    !IsPatchInstalled(characterOnDestroy, characterPrefix) &&
-                    !IsPatchInstalled(characterOnDestroy, characterFinalizer) &&
-                    !IsPatchInstalled(sceneOnDestroy, scenePostfix);
-            }
+            bool rollbackComplete = LiquidStuckFixPlugin.TryUnpatch(
+                harmony,
+                "Character lifecycle compatibility");
 
             if (rollbackComplete)
             {
@@ -204,46 +179,6 @@ internal static class CharacterLifecycleCompatibility
     private static void SceneOnDestroyPostfix()
     {
         CreatureRemovalTracker.Clear();
-    }
-
-    private static void SafeUnpatch(Harmony harmony, MethodBase original, MethodInfo patch)
-    {
-        try
-        {
-            harmony.Unpatch(original, patch);
-        }
-        catch
-        {
-            // Installation already failed; continue rolling back the remaining methods.
-        }
-    }
-
-    private static bool IsPatchInstalled(MethodBase original, MethodInfo expectedPatch)
-    {
-        Patches? patchInfo = Harmony.GetPatchInfo(original);
-        if (patchInfo == null)
-        {
-            return false;
-        }
-
-        return ContainsPatch(patchInfo.Prefixes, expectedPatch) ||
-               ContainsPatch(patchInfo.Postfixes, expectedPatch) ||
-               ContainsPatch(patchInfo.Finalizers, expectedPatch);
-    }
-
-    private static bool ContainsPatch(IEnumerable<Patch> patches, MethodInfo expectedPatch)
-    {
-        foreach (Patch patch in patches)
-        {
-            MethodInfo installedPatch = patch.PatchMethod;
-            if (ReferenceEquals(installedPatch, expectedPatch) ||
-                installedPatch.Equals(expectedPatch))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }
 
@@ -372,7 +307,7 @@ internal static class CreatureRemovalTracker
         _nextPruneAt = 0f;
     }
 
-    private static void TryRemoveCharacterHud(Character character)
+    internal static void TryRemoveCharacterHud(Character character)
     {
         try
         {
