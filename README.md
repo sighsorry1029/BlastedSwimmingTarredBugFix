@@ -86,6 +86,25 @@ The 1.2.0 configuration layout is not migrated from older layouts. Delete
 `BepInEx/config/sighsorry.blastedswimmingtarredbugfix.cfg` once if you want to
 remove obsolete entries and regenerate a clean file.
 
+## Building
+
+The plugin targets `netstandard2.1` and uses C# 12. Build against the Valheim
+managed assemblies and BepInEx core files using `VALHEIM_MANAGED` and
+`BEPINEX_CORE`; the project also detects the default Windows Steam paths.
+
+For development on Windows, run `dotnet build -c Debug -p:DeployToGame=true`.
+After ServerSync merging succeeds, the final DLL is copied to the default Steam
+Valheim `BepInEx/plugins` folder. Use `DeployToGame=false` to skip copying, or
+set `ValheimPluginDirectory` to override the destination.
+
+For an explicitly requested release, `dotnet build -c Release` merges ServerSync into the plugin and
+creates `Thunderstore/BlastedSwimmingTarredBugFix-<version>.zip`. The packaged
+manifest version comes from the built assembly and must have a matching row in
+`Thunderstore/CHANGELOG.md`. Version synchronization only updates the staging
+copy under `obj/`; it does not rewrite `Thunderstore/manifest.json`.
+If Mod Release Manager watches that folder with automatic publishing enabled,
+creating the Release ZIP can upload it to the project's selected sites.
+
 ## Credits
 
 - [MyPitsDontLeak](https://github.com/AzumattDev/MyPitsDontLeak) by AzumattDev (MIT-0)

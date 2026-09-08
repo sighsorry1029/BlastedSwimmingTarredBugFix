@@ -891,10 +891,10 @@ internal static class MagicPluginCosmeticZdoPrevention
     {
         EffectList.EffectData[]? entries = effects?.m_effectPrefabs;
         return entries?.Length == 2 &&
-               entries[0].m_prefab == firstPrefab &&
-               entries[1].m_prefab == secondPrefab &&
                IsExactEffectEntry(entries[0], firstName, expectedVariant: -1, requestedVariant: -1) &&
-               IsExactEffectEntry(entries[1], secondName, expectedVariant: -1, requestedVariant: -1);
+               IsExactEffectEntry(entries[1], secondName, expectedVariant: -1, requestedVariant: -1) &&
+               entries[0].m_prefab == firstPrefab &&
+               entries[1].m_prefab == secondPrefab;
     }
 
     private static bool IsEmptyEffectList(EffectList? effects)
@@ -1547,11 +1547,12 @@ internal static class MagicPluginCosmeticZdoPrevention
 
         if (_projectileHitContext == CosmeticFeature.ThunderHit &&
             HasCosmeticFeature(CosmeticFeature.ThunderHit) &&
-            entries.Length == 2 &&
-            IsExactEffectEntry(entries[0], ThunderExplosionEffectName, expectedVariant: -1, variant) &&
-            IsExactEffectEntry(entries[1], ColdHitSoundName, expectedVariant: -1, variant) &&
-            entries[0].m_prefab == _thunderExplosionEffectPrefab &&
-            entries[1].m_prefab == _coldHitSoundPrefab)
+            IsExactPairEffectList(
+                effects,
+                _thunderExplosionEffectPrefab!,
+                ThunderExplosionEffectName,
+                _coldHitSoundPrefab!,
+                ColdHitSoundName))
         {
             _suppressedProjectileHit = CosmeticFeature.ThunderHit;
             return LocalizedEffectKind.DefaultLifetime;
@@ -1559,26 +1560,28 @@ internal static class MagicPluginCosmeticZdoPrevention
 
         if (_projectileHitContext == CosmeticFeature.ArcticHit &&
             HasCosmeticFeature(CosmeticFeature.ArcticHit) &&
-            entries.Length == 2 &&
-            IsExactEffectEntry(entries[0], ArcticHitEffectName, expectedVariant: -1, variant) &&
-            IsExactEffectEntry(entries[1], ColdHitSoundName, expectedVariant: -1, variant) &&
-            entries[0].m_prefab == _arcticHitEffectPrefab &&
-            entries[1].m_prefab == _coldHitSoundPrefab)
+            IsExactPairEffectList(
+                effects,
+                _arcticHitEffectPrefab!,
+                ArcticHitEffectName,
+                _coldHitSoundPrefab!,
+                ColdHitSoundName))
         {
             _suppressedProjectileHit = CosmeticFeature.ArcticHit;
             return LocalizedEffectKind.DefaultLifetime;
         }
 
         if (HasCosmeticFeature(CosmeticFeature.ArcticIceblockDestroyed) &&
+            IsExactPairEffectList(
+                effects,
+                _arcticDestroyedEffectPrefab!,
+                ArcticDestroyedEffectName,
+                _arcticDestroyedSoundPrefab!,
+                ArcticDestroyedSoundName) &&
             IsOwnedPrefabParent(
                 baseParent,
                 ArcticIceblockerHash,
-                CosmeticCarrierKind.ArcticIceblockDestroyed) &&
-            entries.Length == 2 &&
-            IsExactEffectEntry(entries[0], ArcticDestroyedEffectName, expectedVariant: -1, variant) &&
-            IsExactEffectEntry(entries[1], ArcticDestroyedSoundName, expectedVariant: -1, variant) &&
-            entries[0].m_prefab == _arcticDestroyedEffectPrefab &&
-            entries[1].m_prefab == _arcticDestroyedSoundPrefab)
+                CosmeticCarrierKind.ArcticIceblockDestroyed))
         {
             return LocalizedEffectKind.DefaultLifetime;
         }

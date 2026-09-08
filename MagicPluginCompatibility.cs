@@ -16,8 +16,6 @@ internal static class MagicPluginCompatibility
     private const string PlayerPatchTypeName = "MagicPlugin.Patches.PlayerPatch";
 
     private static ProjectileConfiguration? _projectileConfiguration;
-    private static bool _projectilePatchInstalled;
-    private static bool _teleportPatchInstalled;
     private static bool _registryGuardInstalled;
     private static bool _reportedProjectileRuntimeError;
     private static bool _reportedTeleportRuntimeError;
@@ -59,28 +57,32 @@ internal static class MagicPluginCompatibility
             () => MagicPluginCosmeticZdoPrevention.TryInstall(harmony, version));
     }
 
-    internal static void RestoreExternalPatchesAndReset()
+    internal static bool RestoreExternalPatchesAndReset()
     {
-        RestoreExternalPatch(_projectileReplacement);
-        RestoreExternalPatch(_teleportReplacement);
+        if (RestoreExternalPatch(_projectileReplacement))
+        {
+            _projectileReplacement = null;
+        }
+
+        if (RestoreExternalPatch(_teleportReplacement))
+        {
+            _teleportReplacement = null;
+        }
 
         _projectileConfiguration = null;
-        _projectileReplacement = null;
-        _teleportReplacement = null;
         _characterNViewAccessor = null;
         _tameableMonsterAiAccessor = null;
-        _projectilePatchInstalled = false;
-        _teleportPatchInstalled = false;
         _registryGuardInstalled = false;
         _reportedProjectileRuntimeError = false;
         _reportedTeleportRuntimeError = false;
         _reportedRegistryRuntimeError = false;
         MagicPluginCosmeticZdoPrevention.Reset();
+        return _projectileReplacement == null && _teleportReplacement == null;
     }
 
     private static void TryInstallProjectilePatch(Harmony harmony, Assembly magicAssembly, string version)
     {
-        if (_projectilePatchInstalled)
+        if (_projectileReplacement != null)
         {
             return;
         }
@@ -134,14 +136,13 @@ internal static class MagicPluginCompatibility
             original,
             installedPrefix,
             HarmonyPatchType.Prefix);
-        _projectilePatchInstalled = true;
         LiquidStuckFixPlugin.ModLogger.LogInfo(
             $"Installed MagicPlugin FireProjectileBurst compatibility for MagicPlugin {version}.");
     }
 
     private static void TryInstallTeleportPatch(Harmony harmony, Assembly magicAssembly, string version)
     {
-        if (_teleportPatchInstalled)
+        if (_teleportReplacement != null)
         {
             return;
         }
@@ -213,7 +214,6 @@ internal static class MagicPluginCompatibility
             original,
             installedPostfix,
             HarmonyPatchType.Postfix);
-        _teleportPatchInstalled = true;
         LiquidStuckFixPlugin.ModLogger.LogInfo(
             $"Installed MagicPlugin safe teleport compatibility for MagicPlugin {version}.");
     }
@@ -646,21 +646,24 @@ internal static class MagicPluginCompatibility
                 // Continue with restoration of the external patch.
             }
 
-            if (externalRemoved)
-            {
+            bool externalRestored = !externalRemoved ||
                 TryRestoreExternalPatch(original, externalPatch, patchType);
+            failure = $"patch replacement failed ({ex.Message}).";
+            if (!externalRestored)
+            {
+                failure += " The original MagicPlugin patch could not be restored.";
             }
 
-            failure = $"patch replacement failed ({ex.Message}).";
             return false;
         }
     }
 
-    private static void TryRestoreExternalPatch(
+    private static bool TryRestoreExternalPatch(
         MethodInfo original,
         Patch externalPatch,
         HarmonyPatchType patchType)
     {
+        Exception? restoreException = null;
         try
         {
             HarmonyMethod restoredPatch = new(externalPatch.PatchMethod)
@@ -679,18 +682,42 @@ internal static class MagicPluginCompatibility
                 externalHarmony.Patch(original, postfix: restoredPatch);
             }
         }
-        catch (Exception restoreException)
+        catch (Exception ex)
+        {
+            restoreException = ex;
+        }
+
+        try
+        {
+            if (FindOwnedPatch(original, patchType, externalPatch.PatchMethod) != null)
+            {
+                if (restoreException != null)
+                {
+                    LiquidStuckFixPlugin.ModLogger.LogWarning(
+                        $"MagicPlugin patch restoration reported an error, but the exact {patchType} was found in the Harmony patch inventory: {restoreException.Message}");
+                }
+
+                return true;
+            }
+        }
+        catch (Exception verificationException)
         {
             LiquidStuckFixPlugin.ModLogger.LogError(
-                $"Failed to restore a MagicPlugin patch after compatibility installation failed: {restoreException}");
+                $"Could not verify the restored MagicPlugin {patchType} on {original.DeclaringType?.FullName}.{original.Name}: {verificationException}");
+            return false;
         }
+
+        LiquidStuckFixPlugin.ModLogger.LogError(
+            $"The restored MagicPlugin {patchType} on {original.DeclaringType?.FullName}.{original.Name} was not found in the Harmony patch inventory." +
+            (restoreException == null ? string.Empty : $" Restoration also reported: {restoreException}"));
+        return false;
     }
 
-    private static void RestoreExternalPatch(PatchReplacement? replacement)
+    private static bool RestoreExternalPatch(PatchReplacement? replacement)
     {
         if (replacement == null)
         {
-            return;
+            return true;
         }
 
         try
@@ -700,17 +727,21 @@ internal static class MagicPluginCompatibility
                     replacement.PatchType,
                     replacement.ExternalPatch.PatchMethod) == null)
             {
-                TryRestoreExternalPatch(
+                return TryRestoreExternalPatch(
                     replacement.Original,
                     replacement.ExternalPatch,
                     replacement.PatchType);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
             LiquidStuckFixPlugin.ModLogger.LogError(
                 $"Failed to restore a replaced MagicPlugin patch while BlastedSwimmingTarredBugFix was shutting down: {ex}");
         }
+
+        return false;
     }
 
     private static void TryInstallCapability(string capability, Action install)

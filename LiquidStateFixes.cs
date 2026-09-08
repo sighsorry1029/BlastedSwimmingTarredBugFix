@@ -172,14 +172,14 @@ namespace BlastedSwimmingTarredBugFix
                 return;
             }
 
-            float current = GetFloat(CharacterLiquidLevel, player, NoLiquidLevel);
-            if (current <= NoLiquidThreshold)
+            float now = Time.realtimeSinceStartup;
+            if (now < _nextPlayerRecoveryProbeTime)
             {
                 return;
             }
 
-            float now = Time.realtimeSinceStartup;
-            if (now < _nextPlayerRecoveryProbeTime)
+            float current = GetFloat(CharacterLiquidLevel, player, NoLiquidLevel);
+            if (current <= NoLiquidThreshold)
             {
                 return;
             }

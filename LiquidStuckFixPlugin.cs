@@ -15,7 +15,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 {
     public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
     public const string ModName = "BlastedSwimmingTarredBugFix";
-    public const string ModVersion = "1.2.2";
+    public const string ModVersion = "1.2.3";
 
     internal const string MyPitsDontLeakGuid = "Azumatt.MyPitsDontLeak";
     internal const string ScenicGuid = "redseiko.valheim.scenic";
@@ -170,8 +170,10 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 
         try
         {
-            MagicPluginCompatibility.RestoreExternalPatchesAndReset();
-            _magicPluginHarmony = null;
+            if (MagicPluginCompatibility.RestoreExternalPatchesAndReset())
+            {
+                _magicPluginHarmony = null;
+            }
         }
         catch (Exception ex)
         {
