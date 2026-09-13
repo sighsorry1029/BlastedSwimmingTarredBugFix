@@ -15,7 +15,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 {
     public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
     public const string ModName = "BlastedSwimmingTarredBugFix";
-    public const string ModVersion = "1.2.5";
+    public const string ModVersion = "1.2.6";
 
     internal const string MyPitsDontLeakGuid = "Azumatt.MyPitsDontLeak";
     internal const string ScenicGuid = "redseiko.valheim.scenic";

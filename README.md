@@ -74,12 +74,14 @@ MagicPlugin is optional and is not a Thunderstore package dependency.
 
 ### F2 player-list font compatibility
 
-- Patches the `SessionPlayerListEntry.CharacterName` setter without changing the
-  displayed value, filtering policy, player identity, or network state.
-- Uses Valheim's bundled `NotoSansKR-Regular SDF` asset only when a character name
-  contains Hangul that the entry's assigned font cannot render.
-- Reuses one fallback copy per source font, skips headless graphics paths, and
-  restores active labels and destroys generated font assets when the plugin unloads.
+- Prepares the actual F2 `ConnectPanel` name template in `Start`, before its player
+  rows are created. Name filtering, player identity, and network state stay in vanilla code.
+- Adds Valheim's bundled dynamic `NotoSansKR-Regular SDF` font after the existing
+  fallbacks. TMP generates missing glyphs during rendering; Latin text keeps its source font.
+- The fallback also applies to other labels sharing that source font. No font assets,
+  materials, or atlases are cloned or destroyed, and no extra per-frame hook is installed.
+- Skips headless graphics paths and removes its own fallback entry on unload while
+  preserving other mods' changes to the active fallback table.
 
 ## Automatic Compatibility
 

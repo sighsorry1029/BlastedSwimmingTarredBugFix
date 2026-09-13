@@ -5,7 +5,6 @@ using HarmonyLib;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Rendering;
-using Valheim.UI;
 
 namespace BlastedSwimmingTarredBugFix;
 
@@ -15,10 +14,8 @@ internal static class SessionPlayerListFontFix
         "Fonts & Materials/Noto_Fallback_Fonts/Noto_Sans/NotoSansKR-Regular SDF";
 
     private static readonly List<FontBinding> FontBindings = new();
-    private static FieldInfo? _characterNameTextField;
     private static TMP_FontAsset? _koreanFont;
     private static bool _installed;
-    private static bool _koreanFontLookupAttempted;
     private static bool _missingFontWarningLogged;
     private static bool _runtimeWarningLogged;
 
@@ -29,103 +26,107 @@ internal static class SessionPlayerListFontFix
             return _installed;
         }
 
-        MethodInfo? characterNameSetter = AccessTools.PropertySetter(
-            typeof(SessionPlayerListEntry),
-            nameof(SessionPlayerListEntry.CharacterName));
-        _characterNameTextField = AccessTools.Field(
-            typeof(SessionPlayerListEntry),
-            "_characterNameText");
-        MethodInfo? prefix = AccessTools.Method(
-            typeof(SessionPlayerListFontFix),
-            nameof(BeforeCharacterNameSet));
-        if (characterNameSetter == null ||
-            _characterNameTextField == null ||
-            prefix == null)
+        MethodInfo? start = AccessTools.DeclaredMethod(typeof(ConnectPanel), "Start", Type.EmptyTypes);
+        MethodInfo? postfix = AccessTools.DeclaredMethod(
+            typeof(SessionPlayerListFontFix), nameof(AfterConnectPanelStart));
+        if (start == null || postfix == null)
         {
             LiquidStuckFixPlugin.Log.LogWarning(
-                "Valheim's F2 player-list name contract was not found; the Korean font fix was skipped.");
+                "Valheim's F2 ConnectPanel contract was not found; the Korean font fix was skipped.");
             return false;
         }
 
-        harmony.Patch(characterNameSetter, prefix: new HarmonyMethod(prefix));
+        harmony.Patch(start, postfix: new HarmonyMethod(postfix));
         _installed = true;
+        if (ConnectPanel.instance != null)
+        {
+            AfterConnectPanelStart(ConnectPanel.instance);
+        }
         return true;
     }
 
-    internal static void Dispose()
+    private static void AfterConnectPanelStart(ConnectPanel __instance)
     {
         try
         {
-            RestoreActiveLabels();
-            foreach (FontBinding binding in FontBindings)
+            // F2 clones this template, then writes filtered names directly in Update.
+            // SessionPlayerListEntry belongs to a different player-list UI.
+            GameObject? template = __instance.m_playerElement;
+            Transform? nameTransform = template != null ? template.transform.Find("name") : null;
+            TMP_Text? label = nameTransform != null ? nameTransform.GetComponent<TMP_Text>() : null;
+            TMP_FontAsset? sourceFont = label != null ? label.font : null;
+            if (sourceFont == null)
             {
-                if (binding.Copy != null)
-                {
-                    UnityEngine.Object.Destroy(binding.Copy);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            LiquidStuckFixPlugin.Log.LogWarning(
-                $"F2 player-list font cleanup did not complete: {ex.GetBaseException().Message}");
-        }
-        finally
-        {
-            FontBindings.Clear();
-            _characterNameTextField = null;
-            _koreanFont = null;
-            _installed = false;
-            _koreanFontLookupAttempted = false;
-            _missingFontWarningLogged = false;
-            _runtimeWarningLogged = false;
-        }
-    }
-
-    private static void BeforeCharacterNameSet(
-        SessionPlayerListEntry __instance,
-        string value)
-    {
-        if (!ContainsHangul(value))
-        {
-            return;
-        }
-
-        try
-        {
-            TMP_Text? label = GetCharacterNameText(__instance);
-            TMP_FontAsset? sourceFont = label?.font;
-            if (label == null ||
-                sourceFont == null ||
-                CanRenderHangul(sourceFont, value))
-            {
+                WarnOnce("The F2 player-list name template has no TMP font; the Korean font fix was skipped.");
                 return;
             }
 
             TMP_FontAsset? koreanFont = GetKoreanFont();
-            if (koreanFont == null || !CanRenderHangul(koreanFont, value))
+            if (koreanFont == null || sourceFont == koreanFont)
             {
                 return;
             }
 
-            label.font = GetOrCreateFontCopy(sourceFont, koreanFont);
+            List<TMP_FontAsset>? originalFallbacks = sourceFont.fallbackFontAssetTable;
+            if (originalFallbacks != null && originalFallbacks.Contains(koreanFont))
+            {
+                return;
+            }
+
+            // Keep the source font and existing fallback order. Dynamic Noto fonts
+            // populate glyphs during rendering, so an empty lookup is not a failure.
+            List<TMP_FontAsset> installedFallbacks = originalFallbacks == null
+                ? new List<TMP_FontAsset>()
+                : new List<TMP_FontAsset>(originalFallbacks);
+            installedFallbacks.Add(koreanFont);
+            FontBindings.Add(new FontBinding(sourceFont, originalFallbacks, installedFallbacks, koreanFont));
+            sourceFont.fallbackFontAssetTable = installedFallbacks;
         }
         catch (Exception ex)
         {
-            if (_runtimeWarningLogged)
-            {
-                return;
-            }
-
-            _runtimeWarningLogged = true;
-            LiquidStuckFixPlugin.Log.LogWarning(
-                $"The F2 player-list Korean font could not be applied safely: {ex.GetBaseException().Message}");
+            WarnOnce($"The F2 player-list Korean fallback could not be applied: {ex.GetBaseException().Message}");
         }
     }
 
-    private static TMP_Text? GetCharacterNameText(SessionPlayerListEntry entry)
+    internal static void Dispose()
     {
-        return _characterNameTextField?.GetValue(entry) as TMP_Text;
+        foreach (FontBinding binding in FontBindings)
+        {
+            if (binding.Source == null ||
+                !ReferenceEquals(binding.Source.fallbackFontAssetTable, binding.InstalledFallbacks))
+            {
+                continue;
+            }
+
+            // Remove only our addition; preserve edits or a replacement table made
+            // by another mod. No game-owned font, material, or atlas is destroyed.
+            binding.InstalledFallbacks.Remove(binding.KoreanFont);
+            if (SameFallbacks(binding.InstalledFallbacks, binding.OriginalFallbacks))
+            {
+                binding.Source.fallbackFontAssetTable = binding.OriginalFallbacks;
+            }
+        }
+        FontBindings.Clear();
+        _koreanFont = null;
+        _installed = false;
+        _missingFontWarningLogged = false;
+        _runtimeWarningLogged = false;
+    }
+
+    private static bool SameFallbacks(List<TMP_FontAsset> current, List<TMP_FontAsset>? original)
+    {
+        if (current.Count != (original?.Count ?? 0))
+        {
+            return false;
+        }
+        for (int index = 0; index < current.Count; index++)
+        {
+            if (!ReferenceEquals(current[index], original![index]))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static TMP_FontAsset? GetKoreanFont()
@@ -134,12 +135,6 @@ internal static class SessionPlayerListFontFix
         {
             return _koreanFont;
         }
-        if (_koreanFontLookupAttempted)
-        {
-            return null;
-        }
-
-        _koreanFontLookupAttempted = true;
         _koreanFont = Resources.Load<TMP_FontAsset>(KoreanFontResourcePath);
         if (_koreanFont == null)
         {
@@ -152,7 +147,6 @@ internal static class SessionPlayerListFontFix
                 }
             }
         }
-
         if (_koreanFont == null && !_missingFontWarningLogged)
         {
             _missingFontWarningLogged = true;
@@ -162,128 +156,29 @@ internal static class SessionPlayerListFontFix
         return _koreanFont;
     }
 
-    private static TMP_FontAsset GetOrCreateFontCopy(
-        TMP_FontAsset sourceFont,
-        TMP_FontAsset koreanFont)
+    private static void WarnOnce(string message)
     {
-        PruneDestroyedBindings();
-        foreach (FontBinding binding in FontBindings)
+        if (!_runtimeWarningLogged)
         {
-            if (ReferenceEquals(binding.Source, sourceFont) ||
-                ReferenceEquals(binding.Copy, sourceFont))
-            {
-                return binding.Copy;
-            }
+            _runtimeWarningLogged = true;
+            LiquidStuckFixPlugin.Log.LogWarning(message);
         }
-
-        TMP_FontAsset copy = UnityEngine.Object.Instantiate(sourceFont);
-        copy.name = sourceFont.name + " (F2 Korean Fallback)";
-        copy.hideFlags = HideFlags.HideAndDontSave;
-        List<TMP_FontAsset> fallbacks = sourceFont.fallbackFontAssetTable == null
-            ? new List<TMP_FontAsset>()
-            : new List<TMP_FontAsset>(sourceFont.fallbackFontAssetTable);
-        if (!fallbacks.Contains(koreanFont))
-        {
-            fallbacks.Add(koreanFont);
-        }
-        copy.fallbackFontAssetTable = fallbacks;
-        FontBindings.Add(new FontBinding(sourceFont, copy));
-        return copy;
-    }
-
-    private static void PruneDestroyedBindings()
-    {
-        for (int index = FontBindings.Count - 1; index >= 0; index--)
-        {
-            FontBinding binding = FontBindings[index];
-            if (binding.Source != null && binding.Copy != null)
-            {
-                continue;
-            }
-
-            if (binding.Copy != null)
-            {
-                UnityEngine.Object.Destroy(binding.Copy);
-            }
-            FontBindings.RemoveAt(index);
-        }
-    }
-
-    private static void RestoreActiveLabels()
-    {
-        if (_characterNameTextField == null || FontBindings.Count == 0)
-        {
-            return;
-        }
-
-        foreach (SessionPlayerListEntry entry in
-                 Resources.FindObjectsOfTypeAll<SessionPlayerListEntry>())
-        {
-            TMP_Text? label = GetCharacterNameText(entry);
-            if (label == null)
-            {
-                continue;
-            }
-
-            foreach (FontBinding binding in FontBindings)
-            {
-                if (ReferenceEquals(label.font, binding.Copy) && binding.Source != null)
-                {
-                    label.font = binding.Source;
-                    break;
-                }
-            }
-        }
-    }
-
-    private static bool ContainsHangul(string? value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return false;
-        }
-
-        foreach (char character in value)
-        {
-            if (IsHangul(character))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool CanRenderHangul(TMP_FontAsset font, string value)
-    {
-        foreach (char character in value)
-        {
-            if (IsHangul(character) &&
-                !font.HasCharacter(character, searchFallbacks: true, tryAddCharacter: false))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static bool IsHangul(char character)
-    {
-        return character is >= '\u1100' and <= '\u11FF' or
-            >= '\u3130' and <= '\u318F' or
-            >= '\uA960' and <= '\uA97F' or
-            >= '\uAC00' and <= '\uD7A3' or
-            >= '\uD7B0' and <= '\uD7FF';
     }
 
     private sealed class FontBinding
     {
-        internal FontBinding(TMP_FontAsset source, TMP_FontAsset copy)
+        internal FontBinding(TMP_FontAsset source, List<TMP_FontAsset>? originalFallbacks,
+            List<TMP_FontAsset> installedFallbacks, TMP_FontAsset koreanFont)
         {
             Source = source;
-            Copy = copy;
+            OriginalFallbacks = originalFallbacks;
+            InstalledFallbacks = installedFallbacks;
+            KoreanFont = koreanFont;
         }
 
         internal TMP_FontAsset Source { get; }
-        internal TMP_FontAsset Copy { get; }
+        internal List<TMP_FontAsset>? OriginalFallbacks { get; }
+        internal List<TMP_FontAsset> InstalledFallbacks { get; }
+        internal TMP_FontAsset KoreanFont { get; }
     }
 }
