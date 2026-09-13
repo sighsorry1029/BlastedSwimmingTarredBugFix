@@ -1,7 +1,10 @@
 # BlastedSwimmingTarredBugFix
 
 ![](https://i.ibb.co/V0SWV6Cv/blasted.gif) <br>
-Defensive runtime fixes for stale liquid state, scene and Character lifecycle cleanup, and optional MagicPlugin interoperability. <br>
+Defensive runtime fixes for stale liquid state, scene and Character lifecycle cleanup, optional MagicPlugin interoperability, and Korean names in the F2 player list. <br>
+
+The current source targets Valheim **1.0.12**. Build with the original 1.0.12 game
+assemblies; it does not include an older-game compatibility path.
 
 ## What It Fixes
 
@@ -9,7 +12,7 @@ Defensive runtime fixes for stale liquid state, scene and Character lifecycle cl
 - Random tarred state after leaving a Plains tar pit.
 - Portal, dungeon, or scene transitions leaving old liquid state behind.
 - Carts or floating objects keeping water/tar state after a missed trigger exit.
-- Long-lived `LiquidVolume` raycast arrays using a short-lived allocator.
+- Unconditional disposal of unallocated `LiquidVolume` raycast arrays.
 - Scene cleanup failing on missing, destroyed, or mismatched `ZNetView` data.
 - Malformed StatusEffect start effects interrupting Character destruction.
 - Character registry and EnemyHud entries surviving incomplete destruction.
@@ -20,6 +23,8 @@ Defensive runtime fixes for stale liquid state, scene and Character lifecycle cl
   projectile impacts, and shared iceblock destruction creating short-lived peer-owned ZDOs.
 - MagicPlugin Ice Scepter Nova rings leaving cosmetic network objects without a
   destruction path.
+- Korean character names rendering as missing glyphs in the F2 player list when
+  its assigned TMP font does not include Hangul.
 
 ## How It Works
 
@@ -30,7 +35,8 @@ Defensive runtime fixes for stale liquid state, scene and Character lifecycle cl
 - Clamps water/tar counters so missed exits cannot drive them below zero.
 - Clears purged state only when no current liquid trigger overlaps the target.
 - Clears player liquid state after a teleport successfully starts.
-- Keeps `LiquidVolume` raycast arrays valid for their full lifetime.
+- Guards `LiquidVolume` raycast array disposal with `IsCreated`. Valheim 1.0.7
+  and 1.0.12 already use `Allocator.Persistent`, so their allocation code is left intact.
 - Cleans invalid or mismatched `ZNetScene` entries without dereferencing destroyed views.
 
 ### Character lifecycle protection
@@ -58,11 +64,26 @@ are validated:
 - Replays Ice Scepter Nova rings locally from the networked Nova AOE and gives
   each ring the same explicit lifetime as that AOE.
 
+Valheim 1.0.7 and 1.0.12 effects with an explicit gamepad recipient keep their original
+network objects so the recipient metadata is preserved. Piercing projectiles
+that only stop on terrain also retain their original impact effect path, since
+intermediate hits do not send the completion RPC required for cosmetic replay.
+
+The current contract checks were also verified against MagicPlugin 2.2.0.
 MagicPlugin is optional and is not a Thunderstore package dependency.
+
+### F2 player-list font compatibility
+
+- Patches the `SessionPlayerListEntry.CharacterName` setter without changing the
+  displayed value, filtering policy, player identity, or network state.
+- Uses Valheim's bundled `NotoSansKR-Regular SDF` asset only when a character name
+  contains Hangul that the entry's assigned font cannot render.
+- Reuses one fallback copy per source font, skips headless graphics paths, and
+  restores active labels and destroys generated font assets when the plugin unloads.
 
 ## Automatic Compatibility
 
-- MyPitsDontLeak disables the integrated `LiquidVolume` lifetime module.
+- MyPitsDontLeak disables the integrated `LiquidVolume` disposal guard.
 - Scenic disables the integrated scene cleanup module.
 - MagicPlugin support stays inactive when the expected plugin or patch structure is absent.
 - MagicPlugin versions older than 2.1.9, and individual future-version cosmetic
@@ -91,6 +112,9 @@ remove obsolete entries and regenerate a clean file.
 The plugin targets `netstandard2.1` and uses C# 12. Build against the Valheim
 managed assemblies and BepInEx core files using `VALHEIM_MANAGED` and
 `BEPINEX_CORE`; the project also detects the default Windows Steam paths.
+The embedded ServerSync copy includes the 1.0.7 `ZRoutedRpc.Everybody` constant
+fix; its provenance and reproduction instructions are in
+[Libs/README.md](https://github.com/sighsorry1029/BlastedSwimmingTarredBugFix/blob/main/Libs/README.md).
 
 For development on Windows, run `dotnet build -c Debug -p:DeployToGame=true`.
 After ServerSync merging succeeds, the final DLL is copied to the default Steam

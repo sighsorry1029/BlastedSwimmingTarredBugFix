@@ -15,7 +15,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 {
     public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
     public const string ModName = "BlastedSwimmingTarredBugFix";
-    public const string ModVersion = "1.2.3";
+    public const string ModVersion = "1.2.5";
 
     internal const string MyPitsDontLeakGuid = "Azumatt.MyPitsDontLeak";
     internal const string ScenicGuid = "redseiko.valheim.scenic";
@@ -26,6 +26,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     private const string SceneCleanupHarmonyId = ModGuid + ".SceneCleanup";
     private const string CharacterLifecycleHarmonyId = ModGuid + ".CharacterLifecycle";
     private const string MagicPluginHarmonyId = ModGuid + ".MagicPlugin";
+    private const string SessionPlayerListFontHarmonyId = ModGuid + ".SessionPlayerListFont";
 
     private static readonly ConfigSync SyncedConfig = new(ModGuid)
     {
@@ -40,6 +41,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     private Harmony? _sceneCleanupHarmony;
     private Harmony? _characterLifecycleHarmony;
     private Harmony? _magicPluginHarmony;
+    private Harmony? _sessionPlayerListFontHarmony;
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static ManualLogSource ModLogger => Log;
@@ -72,6 +74,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
         StopSceneCleanupModule();
         StopLiquidVolumeModule();
         StopLiquidStateModule();
+        StopSessionPlayerListFontModule();
     }
 
     private void BindConfiguration()
@@ -139,6 +142,12 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
         TryInitializeModule(
             "MagicPlugin compatibility",
             () => MagicPluginCompatibility.TryInstall(magicPluginHarmony));
+
+        Harmony sessionPlayerListFontHarmony = new(SessionPlayerListFontHarmonyId);
+        _sessionPlayerListFontHarmony = sessionPlayerListFontHarmony;
+        TryInitializeModule(
+            "F2 player-list font compatibility",
+            () => SessionPlayerListFontFix.TryInstall(sessionPlayerListFontHarmony));
     }
 
     private static void TryInitializeModule(string capability, Action install)
@@ -178,6 +187,21 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
         catch (Exception ex)
         {
             Log.LogError($"MagicPlugin compatibility state could not be restored: {ex}");
+        }
+    }
+
+    private void StopSessionPlayerListFontModule()
+    {
+        if (_sessionPlayerListFontHarmony == null)
+        {
+            SessionPlayerListFontFix.Dispose();
+            return;
+        }
+
+        if (TryUnpatch(_sessionPlayerListFontHarmony, "F2 player-list font compatibility"))
+        {
+            SessionPlayerListFontFix.Dispose();
+            _sessionPlayerListFontHarmony = null;
         }
     }
 

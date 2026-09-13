@@ -34,7 +34,7 @@ internal static class MagicPluginCosmeticZdoPrevention
     private const float MaximumExplicitCosmeticLifetime = 30f;
     private const float NovaSuppressionTokenLifetime = 3f;
 
-    private static readonly Version MinimumCosmeticPatchVersion = new(2, 1, 9);
+    private static readonly System.Version MinimumCosmeticPatchVersion = new(2, 1, 9);
     private static readonly int FlameProjectileHash = FlameProjectileName.GetStableHashCode();
     private static readonly int ThunderProjectileHash = ThunderProjectileName.GetStableHashCode();
     private static readonly int ArcticProjectileHash = ArcticProjectileName.GetStableHashCode();
@@ -119,7 +119,7 @@ internal static class MagicPluginCosmeticZdoPrevention
             return;
         }
 
-        if (!TryParseVersion(version, out Version parsedVersion) ||
+        if (!TryParseVersion(version, out System.Version parsedVersion) ||
             parsedVersion.CompareTo(MinimumCosmeticPatchVersion) < 0)
         {
             LiquidStuckFixPlugin.ModLogger.LogWarning(
@@ -139,7 +139,7 @@ internal static class MagicPluginCosmeticZdoPrevention
         MethodInfo? effectListCreate = AccessTools.DeclaredMethod(
             typeof(EffectList),
             nameof(EffectList.Create),
-            new[] { typeof(Vector3), typeof(Quaternion), typeof(Transform), typeof(float), typeof(int) });
+            new[] { typeof(Vector3), typeof(Quaternion), typeof(Transform), typeof(float), typeof(int), typeof(ZDOID) });
         MethodInfo? ownerInvokeRpc = AccessTools.DeclaredMethod(
             typeof(ZNetView),
             nameof(ZNetView.InvokeRPC),
@@ -346,11 +346,11 @@ internal static class MagicPluginCosmeticZdoPrevention
         }
     }
 
-    private static bool TryParseVersion(string value, out Version version)
+    private static bool TryParseVersion(string value, out System.Version version)
     {
         int suffixIndex = value.IndexOfAny(new[] { '-', '+' });
         string normalized = suffixIndex >= 0 ? value.Substring(0, suffixIndex) : value;
-        if (Version.TryParse(normalized, out Version? parsedVersion))
+        if (System.Version.TryParse(normalized, out System.Version? parsedVersion))
         {
             version = parsedVersion;
             return true;
@@ -1149,9 +1149,17 @@ internal static class MagicPluginCosmeticZdoPrevention
         EffectList __instance,
         Transform baseParent,
         int variant,
+        ZDOID gamepadEffectsExclusiveToPlayer,
         out LocalizedEffectKind __state)
     {
         __state = LocalizedEffectKind.None;
+        // Valheim 1.0.7 and 1.0.12 write the recipient into the effect ZDO after instantiation.
+        // Suppressing that ZDO would lose its player-specific gamepad effect policy.
+        if (gamepadEffectsExclusiveToPlayer != ZDOID.None)
+        {
+            return;
+        }
+
         if (!_cosmeticZdoPatchInstalled ||
             _cosmeticFeatures == CosmeticFeature.None ||
             ZNetView.m_forceDisableInit ||
@@ -1229,6 +1237,8 @@ internal static class MagicPluginCosmeticZdoPrevention
         _projectileHitContext = CosmeticFeature.None;
         _suppressedProjectileHit = CosmeticFeature.None;
         if (!_cosmeticZdoPatchInstalled ||
+            // Valheim 1.0.7 and 1.0.12 piercing hits do not send RPC_OnHit until reaching terrain.
+            __instance.m_onlyStopOnTerrain ||
             !___m_nview ||
             !___m_nview.IsValid() ||
             !___m_nview.IsOwner())

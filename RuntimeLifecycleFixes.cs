@@ -28,14 +28,11 @@ namespace BlastedSwimmingTarredBugFix
                 return;
             }
 
-            MethodInfo? awake = AccessTools.DeclaredMethod(typeof(LiquidVolume), "Awake", Type.EmptyTypes);
             MethodInfo? onDestroy = AccessTools.DeclaredMethod(typeof(LiquidVolume), "OnDestroy", Type.EmptyTypes);
-            MethodInfo? awakeTranspiler = AccessTools.DeclaredMethod(
-                typeof(LiquidVolumeLifetime), nameof(LiquidVolumeLifetime.ReplaceAllocators));
             MethodInfo? onDestroyTranspiler = AccessTools.DeclaredMethod(
                 typeof(LiquidVolumeLifetime), nameof(LiquidVolumeLifetime.ReplaceDisposals));
 
-            if (awake == null || onDestroy == null || awakeTranspiler == null || onDestroyTranspiler == null)
+            if (onDestroy == null || onDestroyTranspiler == null)
             {
                 LiquidStuckFixPlugin.Log.LogWarning(
                     "LiquidVolume lifetime compatibility skipped: one or more required methods were not found.");
@@ -44,9 +41,8 @@ namespace BlastedSwimmingTarredBugFix
 
             try
             {
-                harmony.Patch(
-                    awake,
-                    transpiler: new HarmonyMethod(awakeTranspiler));
+                // Valheim 1.0.7 and 1.0.12 already allocate both arrays with Allocator.Persistent.
+                // OnDestroy still disposes them unconditionally, so retain only that guard.
                 harmony.Patch(
                     onDestroy,
                     transpiler: new HarmonyMethod(onDestroyTranspiler));
@@ -154,18 +150,6 @@ namespace BlastedSwimmingTarredBugFix
 
     internal static class LiquidVolumeLifetime
     {
-        private static readonly Type[] NativeArrayConstructorParameters =
-        {
-            typeof(int),
-            typeof(Allocator),
-            typeof(NativeArrayOptions)
-        };
-
-        internal static Allocator SelectAllocator()
-        {
-            return Allocator.Persistent;
-        }
-
         internal static void DisposeRaycastHits(ref NativeArray<RaycastHit> array)
         {
             if (array.IsCreated)
@@ -180,39 +164,6 @@ namespace BlastedSwimmingTarredBugFix
             {
                 array.Dispose();
             }
-        }
-
-        internal static IEnumerable<CodeInstruction> ReplaceAllocators(IEnumerable<CodeInstruction> instructions)
-        {
-            List<CodeInstruction> codes = new List<CodeInstruction>(instructions);
-            ConstructorInfo? hitConstructor = AccessTools.Constructor(
-                typeof(NativeArray<RaycastHit>), NativeArrayConstructorParameters);
-            ConstructorInfo? commandConstructor = AccessTools.Constructor(
-                typeof(NativeArray<RaycastCommand>), NativeArrayConstructorParameters);
-            MethodInfo? allocatorSelector = AccessTools.Method(typeof(LiquidVolumeLifetime), nameof(SelectAllocator));
-
-            if (hitConstructor == null || commandConstructor == null || allocatorSelector == null)
-            {
-                throw new MissingMethodException(
-                    "LiquidVolume allocator patch could not find its required NativeArray members.");
-            }
-
-            List<int> hitAllocatorIndices = FindAllocatorIndices(codes, hitConstructor);
-            List<int> commandAllocatorIndices = FindAllocatorIndices(codes, commandConstructor);
-
-            if (hitAllocatorIndices.Count != 1 || commandAllocatorIndices.Count != 1)
-            {
-                throw new InvalidOperationException(
-                    "LiquidVolume allocator patch expected one allocation site for each NativeArray type but found " +
-                    $"{hitAllocatorIndices.Count} RaycastHit and {commandAllocatorIndices.Count} RaycastCommand sites.");
-            }
-
-            codes[hitAllocatorIndices[0]].opcode = OpCodes.Call;
-            codes[hitAllocatorIndices[0]].operand = allocatorSelector;
-            codes[commandAllocatorIndices[0]].opcode = OpCodes.Call;
-            codes[commandAllocatorIndices[0]].operand = allocatorSelector;
-
-            return codes;
         }
 
         internal static IEnumerable<CodeInstruction> ReplaceDisposals(IEnumerable<CodeInstruction> instructions)
@@ -246,28 +197,6 @@ namespace BlastedSwimmingTarredBugFix
             codes[commandIndices[0]].opcode = OpCodes.Call;
             codes[commandIndices[0]].operand = safeCommandDispose;
             return codes;
-        }
-
-        private static List<int> FindAllocatorIndices(
-            List<CodeInstruction> codes,
-            ConstructorInfo constructor)
-        {
-            List<int> allocatorIndices = new List<int>();
-            for (int i = 2; i < codes.Count; ++i)
-            {
-                if (codes[i].opcode != OpCodes.Newobj || !codes[i].OperandIs(constructor))
-                {
-                    continue;
-                }
-
-                int allocatorIndex = i - 2;
-                if (codes[allocatorIndex].LoadsConstant(Allocator.TempJob))
-                {
-                    allocatorIndices.Add(allocatorIndex);
-                }
-            }
-
-            return allocatorIndices;
         }
 
         private static List<int> FindCallIndices(List<CodeInstruction> codes, MethodInfo method)
