@@ -32,6 +32,19 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <Reference Include="assembly_utils">
+      <HintPath>$(VALHEIM_MANAGED)/assembly_utils.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="assembly_guiutils">
+      <HintPath>$(VALHEIM_MANAGED)/assembly_guiutils.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(VALHEIM_MANAGED)/UnityEngine.AudioModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="assembly_valheim">
       <HintPath>$(VALHEIM_MANAGED)/assembly_valheim.dll</HintPath>
       <Private>false</Private>
@@ -52,16 +65,16 @@
       <HintPath>$(VALHEIM_MANAGED)/UnityEngine.UI.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>$(VALHEIM_MANAGED)/UnityEngine.UIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Unity.TextMeshPro">
       <HintPath>$(VALHEIM_MANAGED)/Unity.TextMeshPro.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="BepInEx">
       <HintPath>$(BEPINEX_CORE)/BepInEx.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="0Harmony">
-      <HintPath>$(BEPINEX_CORE)/0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="ServerSync">
@@ -71,6 +84,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Compile against the same HarmonyX 2.9 API with netstandard type forwarding.
+         The installed BepInEx net35 build otherwise misidentifies Emit types.
+         Runtime Harmony still comes from BepInEx; it is neither merged nor deployed. -->
+    <PackageReference Include="HarmonyX" Version="2.9.0" IncludeAssets="compile" PrivateAssets="all" />
     <PackageReference Include="ILRepack.Lib.MSBuild.Task" Version="2.0.44.1">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

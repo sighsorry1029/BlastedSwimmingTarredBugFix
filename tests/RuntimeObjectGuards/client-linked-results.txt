@@ -1,0 +1,15 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+cant resolve internal call to "UnityEngine.Object::Destroy_Injected" (tested without signature also)
+﻿PASS: 36 original-DLL lifetime assertions; Unity native gameplay not executed.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\client-b26249040-windows-x64-20261029T094619Z-depot-restored\original\valheim_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+NativeHostExit=0

@@ -1,0 +1,25 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿DoOperation=4AB8C27D78D50C00087066653D7B4754BBA3BCD1BEA2D1CCD90F3270BAA921E9
+InternalDoOperation=876A2330A4ED8C0B5C25EBDF650CB71EE18E249043EA087AA5207A664AD0026D
+getMask=5AC335255A27488D4768449C07CA20323363D9D1FD2F54FE612BA1F07AAB18B1
+Paint=7CF23038D613CA1ABAC53079BCE953ACBC75124E1A5E59FE924055E6F93F4392
+Poke=514713BC0E2FF0913FDC7DFBC759C3747E0EA71FF3E343429A66BCC109EB45AA
+Request=5857E456D196418F588DFC9DC5777604932E91F13323FE3B980CF07E98524DC4
+cant resolve internal call to "UnityEngine.Time::get_frameCount" (tested without signature also)
+﻿System.Exception: Automatic reinstall after Stop restores the module
+  at Tests.Check (System.Boolean condition, System.String message) [0x00009] in <58b83761c5414233b7031d00942e8d33>:0 
+  at Tests.Install () [0x003f8] in <58b83761c5414233b7031d00942e8d33>:0 
+  at Tests.Run (System.String mode) [0x000ed] in <58b83761c5414233b7031d00942e8d33>:0 
+  at Program.Main (System.String[] args) [0x0004b] in <58b83761c5414233b7031d00942e8d33>:0 
+[mono-x64] mono_main returned after runtime cleanup: exit=1
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\client-b26249040-windows-x64-20261029T094619Z-depot-restored\original\valheim_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+NativeHostExit=1

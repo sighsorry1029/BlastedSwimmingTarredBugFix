@@ -1,0 +1,10 @@
+{
+  "Output": "C:/Users/blizz/RiderProjects/BlastedSwimmingTarredBugFix/bin/Debug/netstandard2.1/BlastedSwimmingTarredBugFix.dll",
+  "Installed": "C:/Program Files (x86)/Steam/steamapps/common/Valheim/BepInEx/plugins/BlastedSwimmingTarredBugFix.dll",
+  "SHA256": "6C22C5DCC48FFCFF69E08AA321B86A3B9560A3FAE5E55506654014EF6B05A322",
+  "HashesMatch": true,
+  "TerrainStartupStop": true,
+  "DirectTerrainPrivateFields": 0,
+  "ServerSyncMerged": true,
+  "Version": "1.2.6.0"
+}

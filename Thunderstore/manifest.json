@@ -2,8 +2,8 @@
   "name": "Blasted_Swimming_Tarred_Bug_Fix",
   "version_number": "1.2.6",
   "website_url": "https://discord.gg/jkcJCq2sK5",
-  "description": "Fixes stale swimming and tar state, LiquidVolume lifetime, ZNetScene cleanup, Character and StatusEffect teardown, EnemyHud cleanup, and optional MagicPlugin projectile, teleport, registry, and cosmetic ZDO issues.",
+  "description": "Runtime fixes and optimizations for vanilla Valheim, including stuck swimming and tarred states, ZNetScene cleanup, terrain, audio and UI.",
   "dependencies": [
-    "denikson-BepInExPack_Valheim-5.4.2350"
+    "denikson-BepInExPack_Valheim-5.4.2360"
   ]
 }

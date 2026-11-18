@@ -1,0 +1,23 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+cant resolve internal call to "UnityEngine.Shader::PropertyToID_Injected" (tested without signature also)
+﻿ADVISORY private CalcWave mode=0 (0=stable,1=alternating,2=changing), 100000 calls original=97.47ms input-reuse=96.59ms ratio=0.991
+ADVISORY private CalcWave mode=0, local-address-only=97.88ms original-after=98.19ms ratio-to-original-average=1.001
+ADVISORY private CalcWave mode=1 (0=stable,1=alternating,2=changing), 100000 calls original=98.38ms input-reuse=98.74ms ratio=1.004
+ADVISORY private CalcWave mode=1, local-address-only=98.61ms original-after=98.02ms ratio-to-original-average=1.004
+ADVISORY private CalcWave mode=2 (0=stable,1=alternating,2=changing), 100000 calls original=98.57ms input-reuse=100.69ms ratio=1.021
+ADVISORY private CalcWave mode=2, local-address-only=101.30ms original-after=98.41ms ratio-to-original-average=1.029
+ALLOCATION actual private CalcWave input-reuse, 100000 calls: 0 bytes
+PASS: 1157 original client/server water checks; MVID=0c8e996c-a46e-4ffe-a553-04d51c157a54
+Actual private CalcWave and its original ten-wave math run; Shader.PropertyToID is the only engine environment shim. No Unity volume/physics/world or gameplay performance execution.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+NativeHostExit=0

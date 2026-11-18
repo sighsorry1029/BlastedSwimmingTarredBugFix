@@ -1,0 +1,5 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿Original: C:\Users\blizz\.codex\references\valheim\snapshots\client-b26249040-windows-x64-20261029T094619Z-depot-restored\original\valheim_Data\Managed\assembly_valheim.dll SHA256=9F959C0396EC4240D47FCBE5D0D062C428CC627244506DB5EA567F9D77B2B769
+PASS 74 checks; original client/server managed code under x64 Mono. Engine object/hash/graphics services and renderer endpoints are fixtures; no Unity graphics run.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0

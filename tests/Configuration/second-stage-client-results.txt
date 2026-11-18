@@ -1,0 +1,4 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿PASS: 30 final merged configuration checks. Real BepInEx config binding and embedded ServerSync permission/reset methods; no game or network session.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0

@@ -104,7 +104,15 @@ namespace BlastedSwimmingTarredBugFix
             MethodInfo? prefix = AccessTools.DeclaredMethod(
                 typeof(ZNetSceneRemoveObjectsPatch), nameof(ZNetSceneRemoveObjectsPatch.Prefix));
 
-            if (removeObjects == null || instances == null || prefix == null)
+            MethodInfo? onDestroy = AccessTools.DeclaredMethod(typeof(ZNetView), "OnDestroy", Type.EmptyTypes);
+            MethodInfo? sceneDestroyed = AccessTools.DeclaredMethod(typeof(ZNetScene), "OnDestroy", Type.EmptyTypes);
+            MethodInfo? areaReady = AccessTools.DeclaredMethod(typeof(ZNetScene), "IsAreaReady", new[] { typeof(Vector3) });
+
+            if (removeObjects == null || instances?.FieldType != typeof(Dictionary<ZDO, ZNetView>) || prefix == null ||
+                onDestroy == null || sceneDestroyed == null || areaReady == null ||
+                AccessTools.Field(typeof(ZNetView), "m_zdo")?.FieldType != typeof(ZDO) ||
+                AccessTools.Field(typeof(ZNetView), "m_ghost")?.FieldType != typeof(bool) ||
+                AccessTools.Field(typeof(ZNetScene), "m_tempCurrentObjects")?.FieldType != typeof(List<ZDO>))
             {
                 LiquidStuckFixPlugin.Log.LogWarning(
                     "Integrated scene cleanup skipped: one or more required ZNetScene members were not found.");
@@ -113,12 +121,20 @@ namespace BlastedSwimmingTarredBugFix
 
             try
             {
+                SceneObjectLifecycle.InitializeAccessors();
                 harmony.Patch(
                     removeObjects,
                     prefix: new HarmonyMethod(prefix));
+                harmony.Patch(onDestroy,
+                    prefix: new HarmonyMethod(typeof(SceneObjectLifecycle), nameof(SceneObjectLifecycle.BeforeViewDestroyed)),
+                    postfix: new HarmonyMethod(typeof(SceneObjectLifecycle), nameof(SceneObjectLifecycle.AfterViewDestroyed)));
+                harmony.Patch(areaReady,
+                    postfix: new HarmonyMethod(typeof(SceneObjectLifecycle), nameof(SceneObjectLifecycle.AfterAreaReady)));
+                harmony.Patch(sceneDestroyed,
+                    postfix: new HarmonyMethod(typeof(SceneObjectLifecycle), nameof(SceneObjectLifecycle.AfterSceneDestroyed)));
 
                 _installed = true;
-                LiquidStuckFixPlugin.Log.LogInfo("Installed integrated scene cleanup compatibility.");
+                LiquidStuckFixPlugin.Log.LogInfo("Installed guarded scene cleanup, early view cleanup, and loading recovery.");
             }
             catch (Exception ex)
             {
@@ -145,6 +161,7 @@ namespace BlastedSwimmingTarredBugFix
         {
             _installed = false;
             ZNetSceneRemoveObjectsPatch.ResetState();
+            SceneObjectLifecycle.ResetState();
         }
     }
 
@@ -214,98 +231,4 @@ namespace BlastedSwimmingTarredBugFix
         }
     }
 
-    internal static class ZNetSceneRemoveObjectsPatch
-    {
-        private static readonly List<ZDO> RemovalBuffer = new List<ZDO>();
-
-        internal static bool Prefix(
-            List<ZDO> currentNearObjects,
-            List<ZDO> currentDistantObjects,
-            Dictionary<ZDO, ZNetView> ___m_instances)
-        {
-            bool cleanupStarted = false;
-            try
-            {
-                byte earmark = (byte)(Time.frameCount & 0xFF);
-                MarkCurrentObjects(currentNearObjects, earmark);
-                MarkCurrentObjects(currentDistantObjects, earmark);
-
-                RemovalBuffer.Clear();
-                foreach (KeyValuePair<ZDO, ZNetView> pair in ___m_instances)
-                {
-                    ZDO zdo = pair.Key;
-                    if (zdo == null)
-                    {
-                        continue;
-                    }
-
-                    ZNetView? netView = pair.Value;
-                    if (netView == null || !netView || zdo.TempRemoveEarmark != earmark)
-                    {
-                        RemovalBuffer.Add(zdo);
-                    }
-                }
-
-                ZDOMan? zdoMan = ZDOMan.instance;
-                foreach (ZDO zdo in RemovalBuffer)
-                {
-                    ___m_instances.TryGetValue(zdo, out ZNetView? netView);
-                    cleanupStarted = true;
-                    if (netView != null && netView)
-                    {
-                        ZDO? attachedZdo = netView.GetZDO();
-                        if (attachedZdo == null)
-                        {
-                            Object.Destroy(netView.gameObject);
-                        }
-                        else if (ReferenceEquals(attachedZdo, zdo))
-                        {
-                            netView.ResetZDO();
-                            Object.Destroy(netView.gameObject);
-                        }
-                    }
-
-                    if (zdoMan != null && !zdo.Persistent && zdo.IsOwner())
-                    {
-                        zdoMan.DestroyZDO(zdo);
-                    }
-
-                    zdo.Created = false;
-                    ___m_instances.Remove(zdo);
-                }
-
-                return false;
-            }
-            catch (Exception ex)
-            {
-                string recovery = cleanupStarted
-                    ? "stopping this cleanup pass; remaining entries will be retried"
-                    : "falling back to vanilla";
-                LiquidStuckFixPlugin.Log.LogWarning(
-                    $"Integrated ZNetScene.RemoveObjects cleanup failed; {recovery}: {ex.Message}");
-                return !cleanupStarted;
-            }
-            finally
-            {
-                RemovalBuffer.Clear();
-            }
-        }
-
-        internal static void ResetState()
-        {
-            RemovalBuffer.Clear();
-        }
-
-        private static void MarkCurrentObjects(List<ZDO> objects, byte earmark)
-        {
-            for (int i = 0; i < objects.Count; ++i)
-            {
-                ZDO zdo = objects[i];
-                if (zdo != null)
-                {
-                    zdo.TempRemoveEarmark = earmark;
-                }
-            }
-        }
-    }
 }

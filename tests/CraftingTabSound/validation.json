@@ -1,0 +1,14 @@
+{
+  "date": "2026-11-07",
+  "clientBuild": 26249040,
+  "gameVersion": "1.0.21",
+  "originalManaged": "C:/Users/blizz/.codex/references/valheim/snapshots/client-b26249040-windows-x64-20261029T094619Z-depot-restored/original/valheim_Data/Managed",
+  "runtime": "Unity 6000.0.46f1 Editor Mono, native x64 host",
+  "finalPlugin": "C:/Users/blizz/RiderProjects/BlastedSwimmingTarredBugFix/bin/Debug/netstandard2.1/BlastedSwimmingTarredBugFix.dll",
+  "finalPluginSha256": "0831950DE7FDD022A25D565569DB1F2863DBB1C413E66ECFE0D79764FEF303CB",
+  "linkedSourceAssertionsPassed": 56,
+  "finalMergedDllAssertionsPassed": 4,
+  "nativeHostExit": 0,
+  "publicized": false,
+  "actualGameAudioInputValidated": false
+}

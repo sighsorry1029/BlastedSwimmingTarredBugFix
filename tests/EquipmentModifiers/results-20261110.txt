@@ -1,0 +1,17 @@
+Final merged Blasted DLL SHA-256: DF3107637B35A5F76D40BFC24B0438A4F925F4B36374FD399340D7EE7ECCE6BC
+
+CLIENT
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿﻿Original game SHA-256: 9F959C0396EC4240D47FCBE5D0D062C428CC627244506DB5EA567F9D77B2B769
+10,000 warmed float reads: reflection=240000 B, typed=0 B; not a gameplay benchmark.
+PASS: 196 checks, original DLLs and x64 Mono. Only engine object-offset/hash services substituted; no Unity gameplay run.
+[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0
+
+DEDICATED
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿﻿Original game SHA-256: 648F3F8ED7B44C3D3CD612ACD782743D9E03AF7E60B7FE72D5827523E95505FD
+10,000 warmed float reads: reflection=240000 B, typed=0 B; not a gameplay benchmark.
+PASS: 196 checks, original DLLs and x64 Mono. Only engine object-offset/hash services substituted; no Unity gameplay run.
+[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0

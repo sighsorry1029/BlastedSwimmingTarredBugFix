@@ -86,6 +86,7 @@ namespace BlastedSwimmingTarredBugFix
     {
         private const float NoLiquidLevel = -10000f;
         private const float NoLiquidThreshold = -9999f;
+        private const float BoundsPadding = 0.75f;
         private const float ActualOverlapPadding = 0.35f;
         private const float PlayerRecoveryProbeInterval = 0.5f;
         private const string WaterVolumeLayerName = "WaterVolume";
@@ -376,7 +377,7 @@ namespace BlastedSwimmingTarredBugFix
             }
 
             Bounds paddedSource = sourceBounds;
-            float padding = GetBoundsPadding();
+            const float padding = BoundsPadding;
             paddedSource.Expand(padding * 2f);
 
             Transform targetTransform = target.transform;
@@ -489,11 +490,6 @@ namespace BlastedSwimmingTarredBugFix
             return _waterVolumeMask;
         }
 
-        private static float GetBoundsPadding()
-        {
-            return Math.Max(0f, LiquidStuckFixPlugin.BoundsPadding.Value);
-        }
-
         private static IList? GetInWaterList(Component source)
         {
             if (source is WaterVolume)
@@ -516,7 +512,7 @@ namespace BlastedSwimmingTarredBugFix
                 return true;
             }
 
-            bounds.Expand(GetBoundsPadding() * 2f);
+            bounds.Expand(BoundsPadding * 2f);
             return bounds.Contains(point);
         }
 

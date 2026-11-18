@@ -1,0 +1,80 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+cant resolve internal call to "UnityEngine.Object::Destroy_Injected" (tested without signature also)
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+cant resolve internal call to "UnityEngine.Application::get_persistentDataPath_Injected" (tested without signature also)
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+cant resolve internal call to "UnityEngine.Application::get_persistentDataPath_Injected" (tested without signature also)
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+cant resolve internal call to "UnityEngine.Bindings.BindingsAllocator::Free" (tested without signature also)
+﻿TIMING n=64 early q=0: original_us=0.001 shared_us=0.013 reads=0/0
+TIMING n=64 early q=1: original_us=0.633 shared_us=0.656 reads=32/32
+TIMING n=64 early q=2: original_us=1.246 shared_us=1.282 reads=63/63
+TIMING n=64 early q=3: original_us=1.842 shared_us=1.933 reads=93/93
+TIMING n=64 early q=4: original_us=2.413 shared_us=3.855 reads=122/122
+TIMING n=64 early q=16: original_us=7.830 shared_us=6.780 reads=392/134
+TIMING n=64 late q=0: original_us=0.001 shared_us=0.013 reads=0/0
+TIMING n=64 late q=1: original_us=1.230 shared_us=1.258 reads=64/64
+TIMING n=64 late q=2: original_us=2.454 shared_us=2.490 reads=127/127
+TIMING n=64 late q=3: original_us=3.658 shared_us=3.716 reads=189/189
+TIMING n=64 late q=4: original_us=4.843 shared_us=7.337 reads=250/250
+TIMING n=64 late q=16: original_us=17.755 shared_us=12.757 reads=904/262
+TIMING n=64 negative q=1: original_us=2.374 shared_us=2.419 reads=64/64
+TIMING n=64 negative q=2: original_us=3.566 shared_us=3.642 reads=96/96
+TIMING n=64 negative q=3: original_us=2.478 shared_us=3.441 reads=127/127
+TIMING n=64 negative q=4: original_us=3.050 shared_us=5.344 reads=157/157
+TIMING n=2048 early q=0: original_us=0.003 shared_us=0.039 reads=0/0
+TIMING n=2048 early q=1: original_us=0.706 shared_us=0.738 reads=32/32
+TIMING n=2048 early q=2: original_us=1.618 shared_us=1.654 reads=63/63
+TIMING n=2048 early q=3: original_us=2.304 shared_us=2.348 reads=93/93
+TIMING n=2048 early q=4: original_us=3.027 shared_us=4.506 reads=122/122
+TIMING n=2048 early q=16: original_us=9.100 shared_us=7.285 reads=392/134
+TIMING n=2048 late q=0: original_us=0.001 shared_us=0.013 reads=0/0
+TIMING n=2048 late q=1: original_us=54.084 shared_us=48.640 reads=2048/2048
+TIMING n=2048 late q=2: original_us=105.842 shared_us=98.808 reads=4095/4095
+TIMING n=2048 late q=3: original_us=155.143 shared_us=157.091 reads=6141/6141
+TIMING n=2048 late q=4: original_us=198.078 shared_us=248.313 reads=8186/8186
+TIMING n=2048 late q=16: original_us=756.519 shared_us=228.261 reads=32648/8198
+TIMING n=2048 negative q=1: original_us=44.815 shared_us=46.233 reads=2048/2048
+TIMING n=2048 negative q=2: original_us=50.458 shared_us=71.508 reads=2080/2080
+TIMING n=2048 negative q=3: original_us=45.599 shared_us=50.339 reads=2111/2111
+TIMING n=2048 negative q=4: original_us=46.677 shared_us=109.552 reads=2141/2141
+PASS checks=185 mod=C:/Users/blizz/RiderProjects/BlastedSwimmingTarredBugFix/bin/Debug/netstandard2.1/BlastedSwimmingTarredBugFix.dll
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+NativeHostExit=0

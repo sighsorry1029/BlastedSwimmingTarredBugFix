@@ -1,0 +1,31 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿Steady-state helper: 0 allocated bytes / 10000 fixture queries.
+Synthetic N=0 queued=-1 radius=0: reusable-list=0.590 ms live-guard+single-pass=0.625 ms /20000
+Synthetic N=0 queued=-1 radius=0: reusable-list=0.456 ms live-guard+single-pass=0.374 ms /20000
+Synthetic N=0 queued=0 radius=0: reusable-list=0.465 ms live-guard+single-pass=0.453 ms /20000
+Synthetic N=0 queued=0 radius=0: reusable-list=0.481 ms live-guard+single-pass=0.378 ms /20000
+Synthetic N=1 queued=-1 radius=0: reusable-list=0.987 ms live-guard+single-pass=0.601 ms /20000
+Synthetic N=1 queued=-1 radius=64: reusable-list=1.018 ms live-guard+single-pass=0.544 ms /20000
+Synthetic N=1 queued=0 radius=0: reusable-list=0.947 ms live-guard+single-pass=0.509 ms /20000
+Synthetic N=1 queued=0 radius=64: reusable-list=0.947 ms live-guard+single-pass=0.508 ms /20000
+Synthetic N=16 queued=-1 radius=0: reusable-list=2.158 ms live-guard+single-pass=2.080 ms /20000
+Synthetic N=16 queued=-1 radius=1024: reusable-list=5.155 ms live-guard+single-pass=4.164 ms /20000
+Synthetic N=16 queued=0 radius=0: reusable-list=3.283 ms live-guard+single-pass=0.830 ms /20000
+Synthetic N=16 queued=0 radius=1024: reusable-list=4.467 ms live-guard+single-pass=0.495 ms /20000
+Synthetic N=16 queued=8 radius=0: reusable-list=2.131 ms live-guard+single-pass=2.048 ms /20000
+Synthetic N=16 queued=8 radius=1024: reusable-list=4.591 ms live-guard+single-pass=2.296 ms /20000
+Synthetic N=64 queued=-1 radius=0: reusable-list=7.343 ms live-guard+single-pass=9.222 ms /20000
+Synthetic N=64 queued=-1 radius=4096: reusable-list=17.796 ms live-guard+single-pass=10.712 ms /20000
+Synthetic N=64 queued=0 radius=0: reusable-list=8.334 ms live-guard+single-pass=0.506 ms /20000
+Synthetic N=64 queued=0 radius=4096: reusable-list=15.388 ms live-guard+single-pass=0.510 ms /20000
+Synthetic N=64 queued=32 radius=0: reusable-list=7.974 ms live-guard+single-pass=9.060 ms /20000
+Synthetic N=64 queued=32 radius=4096: reusable-list=13.849 ms live-guard+single-pass=7.101 ms /20000
+Synthetic N=256 queued=-1 radius=0: reusable-list=23.519 ms live-guard+single-pass=27.481 ms /20000
+Synthetic N=256 queued=-1 radius=16384: reusable-list=68.412 ms live-guard+single-pass=37.372 ms /20000
+Synthetic N=256 queued=0 radius=0: reusable-list=22.095 ms live-guard+single-pass=0.501 ms /20000
+Synthetic N=256 queued=0 radius=16384: reusable-list=41.600 ms live-guard+single-pass=0.501 ms /20000
+Synthetic N=256 queued=128 radius=0: reusable-list=22.001 ms live-guard+single-pass=27.166 ms /20000
+Synthetic N=256 queued=128 radius=16384: reusable-list=54.146 ms live-guard+single-pass=22.532 ms /20000
+PASS: 89 Heightmap fixture checks; managed detours, not Unity gameplay.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0

@@ -1,0 +1,11 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿Original game: C:\Users\blizz\.codex\references\valheim\snapshots\client-b26249040-windows-x64-20261029T094619Z-depot-restored\original\valheim_Data\Managed\assembly_valheim.dll
+Installed Heightmap initialization capacity reservation.
+Installed Heightmap initialization capacity reservation.
+Installed Heightmap initialization capacity reservation.
+Installed Heightmap initialization capacity reservation.
+Installed Heightmap initialization capacity reservation.
+Installed Heightmap initialization capacity reservation.
+PASS: 20 original Heightmap capacity, field-injection and list-fill checks. Native texture/material tail is stubbed.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0

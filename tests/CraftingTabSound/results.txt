@@ -1,0 +1,64 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿PASS: original private button field
+PASS: original private Press
+PASS: original private PlaySfx
+PASS: no external UI mod dependencies
+PASS: exact replacement sites: SetActiveGroup
+PASS: source IL not mutated: SetActiveGroup
+PASS: timer calls preserved: SetActiveGroup
+PASS: missing sites rejected
+PASS: foreign exception boundary rejected
+PASS: exact replacement sites: PlaySfx
+PASS: source IL not mutated: PlaySfx
+PASS: timer calls preserved: PlaySfx
+PASS: missing sites rejected
+PASS: foreign exception boundary rejected
+PASS: batch mode installs no UI hooks
+PASS: headless mode installs no UI hooks
+PASS: registered standalone wins before its patches start
+PASS: standalone patch owner wins without registration
+PASS: yield and Stop retain standalone hook
+PASS: foreign group effect replacement rejects incomplete installation
+PASS: failed installation removes all module hooks
+PASS: rollback preserves foreign group replacement
+PASS: clean install after rollback
+PASS: Stop clears active click references
+PASS: Stop preserves another feature sharing the owner ID
+PASS: Stop removes only module methods
+PASS: client module installs
+PASS: six original Harmony targets compile under game Mono
+PASS: group result preserved
+PASS: tab scope restored before later sound callback
+PASS: native group followed by click creates no duplicate sound or vibration
+PASS: OnClick finalizer restores scope
+PASS: both original timers reset even when effects are reused
+PASS: outside button dispatch both original effects retained
+PASS: no preceding group creation keeps click effects
+PASS: hover/select PlaySfx outside OnClick scope unaffected
+PASS: other button nested in dispatch unaffected
+PASS: different sound retained while identical vibration reused
+PASS: original effect exception propagated
+PASS: sound scope restored after actual patched callback throws
+PASS: skipped prefix finalizer cannot erase enclosing click context
+PASS: nested click gets separate effect history
+PASS: nested click finalizer retains parent and exception
+PASS: no click references survive dispatch
+PASS: group creation outside native tab callback does not qualify
+PASS: inactive plugin opens no click context
+PASS: inactive plugin retains both effects
+PASS: disabled and nonmatching variant effects not claimed
+PASS: unexpected return count fails open
+PASS: missing result cannot suppress sound
+PASS: own hook removed: Press
+PASS: own hook removed: SetActiveGroup
+PASS: own hook removed: OnTabCraftPressed
+PASS: own hook removed: OnTabUpgradePressed
+PASS: own hook removed: OnClick
+PASS: own hook removed: PlaySfx
+PASS: final merged DLL installs on original Mono
+PASS: final DLL installs the six original targets
+PASS: final DLL Stop removes all module hooks
+PASS: final DLL yields to registered standalone
+PASS: 60 checks. Original DLLs / game Mono; engine creation and frame clock substituted, not in-game audio/input validation.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0
