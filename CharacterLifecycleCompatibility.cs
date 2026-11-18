@@ -187,7 +187,7 @@ internal static class CreatureRemovalTracker
     private const float PendingLifetimeSeconds = 15f;
     private const float PruneIntervalSeconds = 1f;
 
-    private sealed class PendingRemoval
+    private readonly struct PendingRemoval
     {
         internal PendingRemoval(Character character, float expiresAt)
         {
@@ -196,7 +196,7 @@ internal static class CreatureRemovalTracker
         }
 
         internal Character Character { get; }
-        internal float ExpiresAt { get; set; }
+        internal float ExpiresAt { get; }
     }
 
     private static readonly Dictionary<int, PendingRemoval> PendingByInstanceId = new();
@@ -218,13 +218,6 @@ internal static class CreatureRemovalTracker
 
         int instanceId = character.GetInstanceID();
         float expiresAt = Time.realtimeSinceStartup + PendingLifetimeSeconds;
-        if (PendingByInstanceId.TryGetValue(instanceId, out PendingRemoval? pending) &&
-            ReferenceEquals(pending.Character, character))
-        {
-            pending.ExpiresAt = expiresAt;
-            return;
-        }
-
         PendingByInstanceId[instanceId] = new PendingRemoval(character, expiresAt);
     }
 
@@ -236,7 +229,7 @@ internal static class CreatureRemovalTracker
         }
 
         int instanceId = character.GetInstanceID();
-        return PendingByInstanceId.TryGetValue(instanceId, out PendingRemoval? pending) &&
+        return PendingByInstanceId.TryGetValue(instanceId, out PendingRemoval pending) &&
                ReferenceEquals(pending.Character, character);
     }
 
@@ -248,7 +241,7 @@ internal static class CreatureRemovalTracker
         }
 
         int instanceId = character.GetInstanceID();
-        if (PendingByInstanceId.TryGetValue(instanceId, out PendingRemoval? pending) &&
+        if (PendingByInstanceId.TryGetValue(instanceId, out PendingRemoval pending) &&
             ReferenceEquals(pending.Character, character))
         {
             PendingByInstanceId.Remove(instanceId);
@@ -257,8 +250,13 @@ internal static class CreatureRemovalTracker
 
     internal static void Update()
     {
+        if (PendingByInstanceId.Count == 0)
+        {
+            return;
+        }
+
         float now = Time.realtimeSinceStartup;
-        if (PendingByInstanceId.Count == 0 || now < _nextPruneAt)
+        if (now < _nextPruneAt)
         {
             return;
         }
