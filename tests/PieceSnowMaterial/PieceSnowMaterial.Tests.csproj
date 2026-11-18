@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../PieceSnowMaterialOptimization.cs" Link="PieceSnowMaterialOptimization.cs" />
+    <Compile Include="../../HarmonyPatchCompatibility.cs" Link="HarmonyPatchCompatibility.cs" />
     <Compile Include="../../TtlInstanceLookupContract.cs" Link="TtlInstanceLookupContract.cs" />
     <Reference Include="assembly_valheim"><HintPath>$(GameManaged)/assembly_valheim.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="assembly_utils"><HintPath>$(GameManaged)/assembly_utils.dll</HintPath><Private>false</Private></Reference>

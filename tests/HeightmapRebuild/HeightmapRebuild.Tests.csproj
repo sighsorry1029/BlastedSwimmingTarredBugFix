@@ -7,6 +7,7 @@
   <ItemGroup>
     <Compile Remove="Original/**/*.cs" />
     <Compile Include="../../HeightmapRebuildLookup.cs" Link="HeightmapRebuildLookup.cs" />
+    <Compile Include="../../HarmonyPatchCompatibility.cs" Link="HarmonyPatchCompatibility.cs" />
     <Reference Include="BepInEx"><HintPath>$(BepCore)/BepInEx.dll</HintPath></Reference>
     <Reference Include="0Harmony"><HintPath>$(BepCore)/0Harmony.dll</HintPath></Reference>
     <Reference Include="Mono.Cecil"><HintPath>$(BepCore)/Mono.Cecil.dll</HintPath></Reference>

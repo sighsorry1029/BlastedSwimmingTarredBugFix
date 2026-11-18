@@ -113,23 +113,13 @@ internal static class PieceSnowMaterialOptimization
 
     private static bool ContractUnpatched()
     {
-        // HarmonyX keeps these live records while replacing their arrays. No
-        // registry search, reflection or GetInvocationList allocation per write.
-        for (int i = 0; i < _states.Length; i++)
+        if (HarmonyPatchCompatibility.AllowsOnlyTargetTranspiler(_states, _ownPatch)) return true;
+        if (!_warned)
         {
-            PatchInfo info = _states[i];
-            bool foreign = info.prefixes.Length != 0 || info.postfixes.Length != 0 || info.finalizers.Length != 0 || info.ilmanipulators.Length != 0;
-            foreach (Patch patch in info.transpilers)
-                if (i != 0 || !ReferenceEquals(patch, _ownPatch)) foreign = true;
-            if (!foreign) continue;
-            if (!_warned)
-            {
-                _warned = true;
-                LiquidStuckFixPlugin.Log.LogInfo("Building snow material writes use the original path while related Harmony hooks are present.");
-            }
-            return false;
+            _warned = true;
+            LiquidStuckFixPlugin.Log.LogInfo("Building snow material writes use the original path while related Harmony hooks are present.");
         }
-        return true;
+        return false;
     }
 
     internal static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
