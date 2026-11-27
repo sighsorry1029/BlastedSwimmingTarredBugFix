@@ -193,18 +193,16 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
 
     private void ObservePreviousFrame(BuildingBatchBenchmark run)
     {
-        var window = run.Window;
         if (!Application.isFocused || Time.timeScale <= 0f || global::Console.IsVisible() || Menu.IsVisible() || TextInput.IsVisible() ||
             run.WantsMerge != _active || (_active && (!_settledLastFrame || _pending.Count != 0)))
         {
-            window.Reset();
+            run.ResetWindow();
             return;
         }
         // The interval and render counters both describe the preceding frame.
-        int before = window.Count;
-        bool full = window.Record(Time.unscaledDeltaTime, _lastWorkMs, _drawn, _lastValidationMs, _checkedSlots, _nativeBatches, _lastMeshEventMs);
-        if (window.Count > before) run.CaptureDraw(before);
-        if (full && run.FinishWindow(window)) EndBenchmark(null);
+        if (run.RecordFrame(Time.unscaledDeltaTime, _lastWorkMs, _drawn, _lastValidationMs,
+                _checkedSlots, _nativeBatches, _lastMeshEventMs))
+            EndBenchmark(null);
     }
 
     private static string? OtherRendererOwner()
@@ -713,7 +711,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
 
     private void StopSession()
     {
-        _benchmark?.Window.Reset();
+        _benchmark?.ResetWindow();
         _settledLastFrame = false;
         if (ReferenceEquals(_listener, this)) _listener = null;
         foreach (var cell in _cells.Values) Restore(cell);

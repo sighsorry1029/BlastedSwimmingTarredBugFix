@@ -11,7 +11,7 @@ internal sealed class BuildingBatchBenchmark : IDisposable
     private const int Samples = BuildingFrameWindow.Frames * Windows;
     internal readonly ZNetScene Scene;
     internal readonly Player Player;
-    internal readonly BuildingFrameWindow Window = new();
+    private readonly BuildingFrameWindow Window = new();
     private readonly double[] _frameMs = new double[Samples];
     private readonly long[] _draws = new long[Samples];
     private readonly string[] _summaries = new string[3];
@@ -39,22 +39,30 @@ internal sealed class BuildingBatchBenchmark : IDisposable
         Report("phase=Off1 measuring with merging off. Keep the same view.");
     }
 
-    internal void CaptureDraw(int indexInWindow)
+    internal void ResetWindow() => Window.Reset();
+
+    internal bool RecordFrame(double seconds, double managerMs, int slots, double validationMs,
+        int checkedSlots, int nativeBatches, double meshEventMs)
     {
-        // Partial windows can be discarded if focus, the console or world state changes.
-        // Reuse their indices until the sampler accepts a complete window.
-        _draws[_windowsDone * BuildingFrameWindow.Frames + indexInWindow] =
-            _drawCounter.Valid && _drawCounter.Count > 0 ? _drawCounter.LastValue : -1;
+        int index = Window.Count;
+        bool full = Window.Record(seconds, managerMs, slots, validationMs, checkedSlots, nativeBatches, meshEventMs);
+        if (Window.Count > index)
+        {
+            // Keep the draw count at the same offset as its accepted frame interval.
+            _draws[_windowsDone * BuildingFrameWindow.Frames + index] =
+                _drawCounter.Valid && _drawCounter.Count > 0 ? _drawCounter.LastValue : -1;
+        }
+        return full && FinishWindow();
     }
 
-    internal bool FinishWindow(BuildingFrameWindow window)
+    private bool FinishWindow()
     {
-        window.CopyFrameTimes(_frameMs, _windowsDone * BuildingFrameWindow.Frames);
-        _slots += window.SourceSlots;
-        _checkedSlots += window.CheckedSlots;
-        _batches += window.NativeBatches;
+        Window.CopyFrameTimes(_frameMs, _windowsDone * BuildingFrameWindow.Frames);
+        _slots += Window.SourceSlots;
+        _checkedSlots += Window.CheckedSlots;
+        _batches += Window.NativeBatches;
         _windowsDone++;
-        Report($"phase={Stage} window={_windowsDone}/{Windows} {window.Finish()}");
+        Report($"phase={Stage} window={_windowsDone}/{Windows} {Window.Finish()}");
         if (_windowsDone < Windows) return false;
 
         Array.Sort(_frameMs);

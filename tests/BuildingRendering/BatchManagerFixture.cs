@@ -153,15 +153,13 @@ public static class BatchManagerFixture
         var benchType = mod.GetType("BlastedSwimmingTarredBugFix.BuildingBatchBenchmark", true);
         var bench = Activator.CreateInstance(benchType, Members, null, new object[] { null, null }, null);
         Field(driver, "_benchmark", bench);
-        var window = Field(bench, "Window");
-        var record = window.GetType().GetMethod("Record", Members);
-        var capture = benchType.GetMethod("CaptureDraw", Members);
+        var record = benchType.GetMethod("RecordFrame", Members);
         bool Wants(string setting) => (bool)benchType.GetProperty(setting, Members).GetValue(bench);
         object[] sample = { .01d, .5d, 0, .2d, 0, 0, .1d };
         bool Record(double seconds)
         {
             sample[0] = seconds;
-            return (bool)record.Invoke(window, sample);
+            return (bool)record.Invoke(bench, sample);
         }
         try
         {
@@ -169,12 +167,12 @@ public static class BatchManagerFixture
             Call(bench, "BeginTiming");
             foreach (var phase in new[] { 0, 1, 2 })
             {
-                Call(window, "Reset");
+                Call(bench, "ResetWindow");
                 Check(!Record(.01) && !Record(2.1), "phase starts with a discarded interval and unsampled warmup");
                 if (phase == 0)
                 {
                     for (int i = 0; i < 298; i++) Record(.25);
-                    Call(window, "Reset");
+                    Call(bench, "ResetWindow");
                     Check(!Record(.01) && !Record(2.1), "interrupted partial window warms up again");
                 }
                 for (int section = 0; section < 3; section++)
@@ -182,14 +180,14 @@ public static class BatchManagerFixture
                     Check(Wants("WantsMerge") == (phase == 1) && Effective(driver, "WantsMerge") == (phase == 1),
                         "off / on+color / off policy applies through window " + (phase * 3 + section + 1));
                     if (section > 0) Check(!Record(.2), "window drops the preceding log-write interval");
+                    bool finished = false;
                     for (int i = 0; i < 300; i++)
                     {
                         double seconds = phase == 1 ? .005 : .01;
                         if (phase == 0 && section == 2 && i >= 290) seconds = .1;
-                        if (Record(seconds) != (i == 299)) throw new Exception("window completed at the wrong sample count");
-                        capture.Invoke(bench, new object[] { i });
+                        finished = Record(seconds);
+                        if (finished && i < 299) throw new Exception("benchmark completed before the end of a window");
                     }
-                    bool finished = (bool)Call(bench, "FinishWindow", window);
                     Check(finished == (phase == 2 && section == 2), "only the ninth 300-frame window completes the benchmark");
                 }
             }
