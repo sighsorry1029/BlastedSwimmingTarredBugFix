@@ -22,7 +22,7 @@ internal static class SnowRebuildOptimization
     {
         internal TerrainComp? Comp;
         internal Heightmap? Heightmap;
-        internal bool[]? Modified;
+        internal bool[]? Modified, Settled;
         internal Color[]? Paint;
         internal int Width, Pitch, InputIndex, FlagIndex, Inputs, Writes;
         internal bool Eligible, DeepNorth, HasInput, HasFlag, OldFlag;
@@ -31,7 +31,7 @@ internal static class SnowRebuildOptimization
 
         internal void Clear()
         {
-            Comp = null; Heightmap = null; Modified = null; Paint = null;
+            Comp = null; Heightmap = null; Modified = null; Settled = null; Paint = null;
             Eligible = DeepNorth = HasInput = HasFlag = OldFlag = false;
             Inputs = Writes = 0;
             Next = null;
@@ -60,16 +60,24 @@ internal static class SnowRebuildOptimization
     private static string? _owner;
     private static AccessTools.FieldRef<TerrainComp, Heightmap> _heightmap = null!;
     private static AccessTools.FieldRef<TerrainComp, bool[]> _modified = null!;
+    private static readonly FieldInfo? SnowSettledField = typeof(TerrainComp).GetField("m_snowSettled",
+        BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.NonPublic);
+    private static AccessTools.FieldRef<TerrainComp, bool[]>? _snowSettled;
     private static AccessTools.FieldRef<TerrainComp, Color[]> _paint = null!;
     private static AccessTools.FieldRef<TerrainComp, int> _width = null!;
     private static AccessTools.FieldRef<TerrainComp, int> _pitch = null!;
 
-    // Normalized method-body contracts of the preserved original 1.0.21 DLLs.
+    // Normalized contracts of the original client and server methods. The two layouts
+    // have different paint writes and different grass-reset gates in DoOperation.
     // No assembly hash/MVID/token/branch offset is a runtime allow condition.
     internal const string OperationContract = "4AB8C27D78D50C00087066653D7B4754BBA3BCD1BEA2D1CCD90F3270BAA921E9";
     internal const string InternalOperationContract = "876A2330A4ED8C0B5C25EBDF650CB71EE18E249043EA087AA5207A664AD0026D";
     internal const string MaskContract = "5AC335255A27488D4768449C07CA20323363D9D1FD2F54FE612BA1F07AAB18B1";
     internal const string PaintContract = "7CF23038D613CA1ABAC53079BCE953ACBC75124E1A5E59FE924055E6F93F4392";
+    internal const string SettledPaintContract = "806B7F67F0B99A94CF0C602A5CD93F66CB6EAF45033732520F1C3D3EB2511AE9";
+    internal const string SettledOperationContract = "5F6C4B4940AD9ED254DE4A9470D579D8EECCA1CC028E3FDB47B8D4F6E1FDC9AA";
+    private static string ExpectedPaint => SnowSettledField == null ? PaintContract : SettledPaintContract;
+    private static string ExpectedOperation => SnowSettledField == null ? OperationContract : SettledOperationContract;
     internal const string PokeContract = "514713BC0E2FF0913FDC7DFBC759C3747E0EA71FF3E343429A66BCC109EB45AA";
     internal const string RequestContract = "5857E456D196418F588DFC9DC5777604932E91F13323FE3B980CF07E98524DC4";
 
@@ -115,6 +123,11 @@ internal static class SnowRebuildOptimization
 
     internal static void PrepareAccessors()
     {
+        // Check the pair before installing either hook. Transpilers also check their
+        // actual input, which can include another mod's rewrite.
+        RequireContract(Method("PaintCleared"), ExpectedPaint);
+        RequireContract(Method("DoOperation"), ExpectedOperation);
+        _snowSettled = SnowSettledField == null ? null : AccessTools.FieldRefAccess<TerrainComp, bool[]>(SnowSettledField);
         _heightmap = AccessTools.FieldRefAccess<TerrainComp, Heightmap>("m_hmap");
         _modified = AccessTools.FieldRefAccess<TerrainComp, bool[]>("m_modifiedPaint");
         _paint = AccessTools.FieldRefAccess<TerrainComp, Color[]>("m_paintMask");
@@ -142,14 +155,16 @@ internal static class SnowRebuildOptimization
             if (ReferenceEquals(heightmap, null) || heightmap.m_doLateUpdate != 0) return;
             bool[] modified = _modified(__instance);
             Color[] paint = _paint(__instance);
+            bool[]? settled = _snowSettled?.Invoke(__instance);
             int width = _width(__instance), pitch = _pitch(__instance);
             if (width < 2 || pitch != width + 1 || modified == null || paint == null ||
-                modified.Length != paint.Length || (long)pitch * pitch != paint.Length) return;
+                modified.Length != paint.Length || (long)pitch * pitch != paint.Length ||
+                (_snowSettled != null && (settled == null || settled.Length != paint.Length))) return;
             Frame frame = _free ?? new Frame();
             _free = frame.Next;
             frame.Clear();
             frame.Comp = __instance; frame.Heightmap = heightmap;
-            frame.Modified = modified; frame.Paint = paint;
+            frame.Modified = modified; frame.Paint = paint; frame.Settled = settled;
             frame.Width = width; frame.Pitch = pitch; frame.Eligible = true;
             __state.Frame = _current = frame;
         }
@@ -203,7 +218,9 @@ internal static class SnowRebuildOptimization
             else
             {
                 frame.OldFlag = array[index]; frame.FlagIndex = index; frame.HasFlag = true;
-                if (!frame.OldFlag) frame.Eligible = false;
+                // The verified new paint loop clears this cell's settled flag immediately
+                // after the modified write. Leave that native store in place for snow recovery.
+                if (!frame.OldFlag || (frame.Settled != null && frame.Settled[index])) frame.Eligible = false;
             }
         }
         array[index] = value;
@@ -241,7 +258,8 @@ internal static class SnowRebuildOptimization
         try
         {
             return ReferenceEquals(_heightmap(frame.Comp!), heightmap) && ReferenceEquals(_paint(frame.Comp!), frame.Paint) &&
-                   ReferenceEquals(_modified(frame.Comp!), frame.Modified) && _width(frame.Comp!) == frame.Width && _pitch(frame.Comp!) == frame.Pitch;
+                   ReferenceEquals(_modified(frame.Comp!), frame.Modified) && ReferenceEquals(_snowSettled?.Invoke(frame.Comp!), frame.Settled) &&
+                   _width(frame.Comp!) == frame.Width && _pitch(frame.Comp!) == frame.Pitch;
         }
         catch { return false; }
     }
@@ -283,7 +301,7 @@ internal static class SnowRebuildOptimization
     internal static IEnumerable<CodeInstruction> OperationTranspile(IEnumerable<CodeInstruction> instructions)
     {
         List<CodeInstruction> codes = instructions.Select(c => new CodeInstruction(c)).ToList();
-        if (Fingerprint(codes) != OperationContract) throw new InvalidOperationException("TerrainComp.DoOperation contract changed.");
+        if (Fingerprint(codes) != ExpectedOperation) throw new InvalidOperationException("TerrainComp.DoOperation contract changed.");
         MethodInfo poke = AccessTools.Method(typeof(Heightmap), nameof(Heightmap.Poke), new[] { typeof(int), typeof(bool) });
         CodeInstruction site = codes.Single(c => c.Calls(poke));
         site.opcode = OpCodes.Call;
@@ -294,7 +312,7 @@ internal static class SnowRebuildOptimization
     internal static IEnumerable<CodeInstruction> PaintTranspile(IEnumerable<CodeInstruction> instructions)
     {
         var source = instructions.ToList();
-        if (Fingerprint(source) != PaintContract) throw new InvalidOperationException("TerrainComp.PaintCleared behavior contract changed.");
+        if (Fingerprint(source) != ExpectedPaint) throw new InvalidOperationException("TerrainComp.PaintCleared behavior contract changed.");
         var nonNops = source.Where(c => c.opcode != OpCodes.Nop).ToList();
         MethodInfo mask = MaskMethod();
         RequireContract(mask, MaskContract);
@@ -306,16 +324,21 @@ internal static class SnowRebuildOptimization
         int[] flagStores = Enumerable.Range(0, nonNops.Count).Where(i => nonNops[i].opcode == OpCodes.Stelem_I1).ToArray();
         int[] colorStores = Enumerable.Range(0, nonNops.Count).Where(i => nonNops[i].opcode == OpCodes.Stelem && Equals(nonNops[i].operand, typeof(Color))).ToArray();
         if (regionIndex < 0 || nonNops.Count(c => c.Calls(region)) != 1 || masks.Length != 3 ||
-            flagStores.Length != 1 || colorStores.Length != 1 || nonNops.Any(c => c.blocks.Count != 0))
+            flagStores.Length != (SnowSettledField == null ? 1 : 2) || colorStores.Length != 1 || nonNops.Any(c => c.blocks.Count != 0))
             throw new InvalidOperationException("TerrainComp.PaintCleared read/write anchors changed.");
         int input = masks[2], flag = flagStores[0], color = colorStores[0];
-        if (input >= flag || flag + 6 != color || flag < 4 ||
+        int lastFlag = flagStores[flagStores.Length - 1];
+        if (SnowSettledField != null && (lastFlag != flag + 5 || nonNops[flag + 1].opcode != OpCodes.Ldarg_0 ||
+            !nonNops[flag + 2].LoadsField(SnowSettledField) || LocalIndex(nonNops[flag + 3]) != LocalIndex(nonNops[flag - 2]) ||
+            !nonNops[flag + 4].LoadsConstant(0)))
+            throw new InvalidOperationException("TerrainComp.PaintCleared snow-settled write changed.");
+        if (input >= flag || lastFlag + 6 != color || flag < 4 ||
             nonNops[input + 1].opcode != OpCodes.Stfld || !(nonNops[input + 1].operand is FieldInfo inputField) || inputField.FieldType != typeof(Color) ||
             !nonNops[flag - 1].LoadsConstant(1) || !nonNops[flag - 3].LoadsField(modified) ||
-            nonNops[flag - 4].opcode != OpCodes.Ldarg_0 || nonNops[flag + 1].opcode != OpCodes.Ldarg_0 ||
-            !nonNops[flag + 2].LoadsField(paint) || nonNops[color - 1].opcode != OpCodes.Ldfld || !Equals(nonNops[color - 1].operand, inputField) ||
+            nonNops[flag - 4].opcode != OpCodes.Ldarg_0 || nonNops[lastFlag + 1].opcode != OpCodes.Ldarg_0 ||
+            !nonNops[lastFlag + 2].LoadsField(paint) || nonNops[color - 1].opcode != OpCodes.Ldfld || !Equals(nonNops[color - 1].operand, inputField) ||
             LocalIndex(nonNops[input - 1]) < 0 || LocalIndex(nonNops[input - 1]) != LocalIndex(nonNops[flag - 2]) ||
-            LocalIndex(nonNops[input - 1]) != LocalIndex(nonNops[flag + 3]))
+            LocalIndex(nonNops[input - 1]) != LocalIndex(nonNops[lastFlag + 3]))
             throw new InvalidOperationException("TerrainComp.PaintCleared main-cell store shape changed.");
         // Validate the actual Deep North/Cultivate gate immediately following IsDeepnorth.
         if (!IsBranch(nonNops[regionIndex + 1], OpCodes.Brfalse) || nonNops[regionIndex + 4].opcode != OpCodes.Ldfld ||

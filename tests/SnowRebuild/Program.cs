@@ -24,7 +24,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
-        string game = args.Length > 0 ? args[0] : "C:/Users/blizz/.codex/references/valheim/snapshots/client-b26249040-windows-x64-20261029T094619Z-depot-restored/original/valheim_Data/Managed";
+        string game = args.Length > 0 ? args[0] : "C:/Users/blizz/.codex/references/valheim/snapshots/client-b26870846-windows-x64-20261125T102540Z/original/valheim_Data/Managed";
         string core = "C:/Program Files (x86)/Steam/steamapps/common/Valheim/BepInEx/core";
         AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
         {
@@ -46,6 +46,7 @@ internal static class Tests
     private static int _checks;
     private static readonly FieldInfo Enabled = typeof(Snow).GetField("_enabled", BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly FieldInfo Current = typeof(Snow).GetField("_current", BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly FieldInfo? Settled = typeof(TerrainComp).GetField("m_snowSettled", BindingFlags.Instance | BindingFlags.NonPublic);
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); _checks++; }
     private static List<CodeInstruction> Body(MethodInfo m) => PatchProcessor.GetOriginalInstructions(m);
     private static T Raw<T>() => (T)FormatterServices.GetUninitializedObject(typeof(T));
@@ -79,12 +80,17 @@ internal static class Tests
         Check(output.Count == input.Count && output.Count(c => c.Calls(save)) == 1 && output.Count(c => c.Calls(grass)) == 1, "Original save/grass/body retained");
         Check(Snow.Fingerprint(input) == fingerprint, "Operation input unchanged");
         Check(output.Count(c => c.Calls(AccessTools.Method(typeof(Snow), nameof(Snow.PokeIfChanged)))) == 1, "Exactly one final main Poke redirected");
+        var restored = output.Select(c => new CodeInstruction(c)).ToList();
+        int pokeIndex = input.FindIndex(c => c.Calls(Snow.PokeMethod()));
+        restored[pokeIndex].opcode = input[pokeIndex].opcode;
+        restored[pokeIndex].operand = input[pokeIndex].operand;
+        Check(Snow.Fingerprint(restored) == fingerprint, "Complete operation including original grass-reset condition retained");
         var changed = input.Select(c => new CodeInstruction(c)).ToList();
         changed.First(c => c.Calls(save)).opcode = OpCodes.Nop;
         Reject(() => Snow.OperationTranspile(changed).ToList(), "Changed Save contract rejected");
         Check(Snow.Fingerprint(Body(Snow.Method("InternalDoOperation"))) == Snow.InternalOperationContract, "Original pure operation gates match");
         Check(Snow.Fingerprint(Body(Snow.MaskMethod())) == Snow.MaskContract, "Original texture/array read selection matches");
-        Check(Snow.Fingerprint(Body(Snow.Method("PaintCleared"))) == Snow.PaintContract, "Complete original paint behavior matches");
+        Check(Snow.Fingerprint(Body(Snow.Method("PaintCleared"))) == (Settled == null ? Snow.PaintContract : Snow.SettledPaintContract), "Complete original paint behavior matches");
         Check(Snow.Fingerprint(Body(Snow.PokeMethod())) == Snow.PokeContract, "Poke behavior matches");
         Check(Snow.Fingerprint(Body(Snow.RequestMethod())) == Snow.RequestContract, "Pending request behavior matches");
         var paint = Body(Snow.Method("PaintCleared"));
@@ -95,6 +101,15 @@ internal static class Tests
         foreach (string helper in new[] { nameof(Snow.WriteModified), nameof(Snow.WritePaint), nameof(Snow.ObserveIndex), nameof(Snow.ObserveInput), nameof(Snow.ObserveRegion) })
             Check(patched.Count(c => c.Calls(AccessTools.Method(typeof(Snow), helper))) == 1, "Single validated " + helper);
         Check(paint.Count(c => c.operand is MethodInfo m && m.Name.Contains("g__spread|")) == patched.Count(c => c.operand is MethodInfo m && m.Name.Contains("g__spread|")), "Neighbor calls retained");
+        if (Settled != null)
+        {
+            int settledStore = patched.FindIndex(c => c.LoadsField(Settled));
+            Check(settledStore >= 0 && patched[settledStore + 2].LoadsConstant(0) && patched[settledStore + 3].opcode == OpCodes.Stelem_I1 &&
+                patched.Count(c => c.opcode == OpCodes.Stelem_I1) == 1, "Original settled flag clear still executes");
+            var changedSettled = paint.Select(c => new CodeInstruction(c)).ToList();
+            changedSettled[changedSettled.FindIndex(c => c.LoadsField(Settled)) + 2].opcode = OpCodes.Ldc_I4_1;
+            Reject(() => Snow.PaintTranspile(changedSettled).ToList(), "Different settled flag value rejected");
+        }
         var bad = paint.Select(c => new CodeInstruction(c)).ToList();
         bad.First(c => c.opcode == OpCodes.Stelem_I1).opcode = OpCodes.Nop;
         Reject(() => Snow.PaintTranspile(bad).ToList(), "Missing modified flag write rejected");
@@ -117,6 +132,8 @@ internal static class Tests
         Color[] colors = Enumerable.Repeat(color, 25).ToArray();
         Set(comp, "m_hmap", hmap); Set(comp, "m_width", 4); Set(comp, "m_pitch", 5);
         Set(comp, "m_modifiedPaint", flags); Set(comp, "m_paintMask", colors);
+        bool[] settled = new bool[25];
+        Settled?.SetValue(comp, settled);
         Snow.Begin(comp, settings, true, out Snow.Scope scope); Snow.ObserveRegion(true);
         Cell(flags, colors, 6, color, color);
         Check(Snow.CanSkip(hmap, 1, true), "Exact unchanged modified interior mask skips only final rebuild");
@@ -126,6 +143,26 @@ internal static class Tests
         Check(!Snow.CanSkip(hmap, 1, true), "New pending full rebuild retained"); hmap.m_doLateUpdate = 0;
         Snow.Finish(null, scope);
         Check(Current.GetValue(null) == null, "Context cleared after completion");
+        if (Settled != null)
+        {
+            settled[6] = true;
+            Snow.Begin(comp, settings, true, out scope); Snow.ObserveRegion(true); Cell(flags, colors, 6, color, color);
+            Check(!Snow.CanSkip(hmap, 1, true), "Settled snow becoming unsettled retains Poke even with identical paint");
+            Snow.Finish(null, scope);
+            settled[6] = false;
+            Snow.Begin(comp, settings, true, out scope); Snow.ObserveRegion(true); Cell(flags, colors, 6, color, color);
+            Settled.SetValue(comp, new bool[25]);
+            Check(!Snow.CanSkip(hmap, 1, true), "Replaced settled array invalidates in-flight proof");
+            Snow.Finish(null, scope);
+            foreach (var unavailable in new bool[]?[] { null, new bool[1] })
+            {
+                Settled.SetValue(comp, unavailable);
+                Snow.Begin(comp, settings, true, out scope);
+                Check(scope.Frame == null, "Missing or mismatched settled array keeps vanilla behavior");
+                Snow.Finish(null, scope);
+            }
+            Settled.SetValue(comp, settled);
+        }
         foreach (int index in new[] { 0, 1, 4, 5, 9, 20, 24 })
         {
             Snow.Begin(comp, settings, true, out scope); Snow.ObserveRegion(true); Cell(flags, colors, index, color, color);
@@ -204,6 +241,7 @@ internal static class Tests
             Color[] colors = Enumerable.Repeat(color, 25).ToArray();
             Set(comp, "m_hmap", hmap); Set(comp, "m_width", 4); Set(comp, "m_pitch", 5);
             Set(comp, "m_modifiedPaint", flags); Set(comp, "m_paintMask", colors);
+            Settled?.SetValue(comp, new bool[25]);
             var foreign = new Harmony("blasted.tests.foreign-snow");
             var dependencies = (MethodBase[])typeof(Snow).GetField("_dependencies", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
             foreach (MethodBase dependency in dependencies)
@@ -235,7 +273,7 @@ internal static class Tests
         Assembly product = Assembly.LoadFrom(Path.GetFullPath(path));
         Type module = product.GetType("BlastedSwimmingTarredBugFix.SnowRebuildOptimization", true)!;
         const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-        foreach (string name in new[] { "OperationContract", "InternalOperationContract", "MaskContract", "PaintContract", "PokeContract", "RequestContract" })
+        foreach (string name in new[] { "OperationContract", "SettledOperationContract", "InternalOperationContract", "MaskContract", "PaintContract", "SettledPaintContract", "PokeContract", "RequestContract" })
             Check(Equals(module.GetField(name, all)!.GetRawConstantValue(), typeof(Snow).GetField(name, all)!.GetRawConstantValue()), "Merged contract " + name);
         Harmony harmony = new("blasted.tests.merged-snow");
         try

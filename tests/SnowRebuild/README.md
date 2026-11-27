@@ -1,5 +1,38 @@
 # Exact unchanged snow rebuild checks
 
+## Valheim 1.0.30
+
+The client (26870846) and dedicated server (26870897) clear a cell's
+`m_snowSettled` flag between the modified-paint and color writes. The test checks
+that the original clear survives the transpiler. Clearing a previously settled
+cell must request a rebuild even when its color is unchanged. An unavailable,
+wrong-sized or replaced settled array also keeps the vanilla request. Restoring
+the redirected Poke instruction in the test must reproduce the full original
+`DoOperation` fingerprint, including the new weak-paint grass-reset condition.
+
+The same merged Debug DLL passed 110 checks per 1.0.30 role and 104 per 1.0.21
+role in the isolated x64 Mono host. The fixture exercises the original private
+field accessor, Harmony installation, proof decisions and original write
+instructions. Gameplay and multiplayer snow recovery require a running world.
+
+A separate Unity Editor (6000.0.61f1) comparison executed original 1.0.30
+client `DoOperation` and `PaintCleared` on a synthetic Deep North tile, with
+and without the merged mod. The unchanged interior case issued one vanilla
+Poke and zero patched Pokes. A settled-to-unsettled transition and an actual
+paint change each issued one Poke in both runs. Paint masks matched, and the
+grass reset occurred only above the 0.1 strength threshold in both runs.
+The boundary brush still rebuilt both affected tiles. Across six cases the
+original owner Save advanced the ZDO revision once and produced identical
+decompressed terrain payloads with and without the mod.
+
+The build now defaults to the original 1.0.30 client. To run the harness below
+on 1.0.30, pass the corresponding Managed directory under the snapshots root:
+
+- `client-b26870846-windows-x64-20261125T102540Z/original/valheim_Data/Managed`
+- `dedicated-server-b26870897-windows-x64-20261125T102540Z-depot-restored/original/valheim_server_Data/Managed`
+
+## Valheim 1.0.21 baseline
+
 2026-11-07 config cleanup: automatic-install idempotence replaces the retired
 default-config assertion; the existing Stop/fallback checks remain. Each original
 client/server input passes 101 checks (91 linked-source plus 10 final merged-DLL),
