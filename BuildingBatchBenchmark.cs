@@ -16,6 +16,7 @@ internal sealed class BuildingBatchBenchmark : IDisposable
     private readonly long[] _draws = new long[Samples];
     private readonly string[] _summaries = new string[3];
     private ProfilerRecorder _drawCounter;
+    private bool _startNoticePending = true;
     private int _windowsDone;
     private double _slots, _checkedSlots, _batches;
 
@@ -41,9 +42,44 @@ internal sealed class BuildingBatchBenchmark : IDisposable
 
     internal void ResetWindow() => Window.Reset();
 
+    private bool ShowNotice(string english, string korean)
+    {
+        if (!Player || Player != global::Player.m_localPlayer || !Scene || Scene != ZNetScene.instance) return false;
+        try
+        {
+            var hud = MessageHud.instance;
+            if (!hud || !hud.isActiveAndEnabled || !hud.m_messageCenterText || Hud.IsUserHidden()) return false;
+            var text = Localization.instance.GetSelectedLanguage() == "Korean" ? korean : english;
+            hud.ShowMessage(MessageHud.MessageType.Center, text, log: false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LiquidStuckFixPlugin.Log.LogWarning($"Could not display building benchmark notice: {ex.Message}");
+            return false;
+        }
+    }
+
+    internal void NotifyFinished(bool completed)
+    {
+        if (completed)
+            ShowNotice("Building benchmark complete.\nResults are in BepInEx/LogOutput.log.",
+                "건축물 렌더링 측정 완료\nBepInEx/LogOutput.log에서 결과를 확인하세요.");
+        else
+            ShowNotice("Building benchmark cancelled.", "건축물 렌더링 측정이 취소되었습니다.");
+    }
+
     internal bool RecordFrame(double seconds, double managerMs, int slots, double validationMs,
         int checkedSlots, int nativeBatches, double meshEventMs)
     {
+        if (_startNoticePending)
+        {
+            _startNoticePending = false;
+            if (ShowNotice("Building benchmark started.\nKeep the camera still.",
+                    "건축물 렌더링 측정 시작\n같은 곳을 계속 바라봐 주세요."))
+                // The HUD starts its four-second fade on subsequent UI updates.
+                Window.Reset(5);
+        }
         int index = Window.Count;
         bool full = Window.Record(seconds, managerMs, slots, validationMs, checkedSlots, nativeBatches, meshEventMs);
         if (Window.Count > index)

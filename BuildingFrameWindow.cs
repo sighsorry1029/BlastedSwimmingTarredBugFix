@@ -20,12 +20,12 @@ internal sealed class BuildingFrameWindow
     internal double NativeBatches => _nativeBatches;
     internal void CopyFrameTimes(double[] destination, int offset) => _frameMs.CopyTo(destination, offset);
 
-    internal void Reset()
+    internal void Reset(double warmupSeconds = WarmupSeconds)
     {
         _count = 0;
         _totalMs = _managerMs = _slots = 0;
         _validationMs = _checkedSlots = _nativeBatches = _meshEventMs = 0;
-        _warmup = WarmupSeconds;
+        _warmup = Math.Max(_warmup, warmupSeconds);
         _discardNext = true;
     }
 

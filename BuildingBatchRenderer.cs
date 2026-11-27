@@ -124,6 +124,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         run.Dispose();
         _benchmarkSetting!.Value = false;
         if (reason != null) BuildingBatchBenchmark.Report($"cancelled: {reason}. Returning to configured rendering settings.");
+        run.NotifyFinished(reason == null);
     }
 
     private void StartBenchmarkSurvey(BuildingBatchBenchmark run)
