@@ -9,6 +9,7 @@
     <BepCore Condition="'$(BepCore)' == ''">C:/Program Files (x86)/Steam/steamapps/common/Valheim/BepInEx/core</BepCore>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/ZdoIdentityRotation.cs" Link="ZdoIdentityRotation.cs" />
     <Reference Include="assembly_valheim"><HintPath>$(GameManaged)/assembly_valheim.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="assembly_utils"><HintPath>$(GameManaged)/assembly_utils.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManaged)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>

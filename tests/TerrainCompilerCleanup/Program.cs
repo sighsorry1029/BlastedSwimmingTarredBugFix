@@ -15,19 +15,7 @@ internal static class Program
     private static extern void mono_add_internal_call(string name, IntPtr callback);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int OffsetCall();
     private static readonly OffsetCall Offset = () => 0;
-    [StructLayout(LayoutKind.Sequential)] private struct Rotation { public float X, Y, Z, W; }
-    [StructLayout(LayoutKind.Sequential)] private struct Angles { public float X, Y, Z; }
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void EulerCall(ref Rotation input, out Angles output);
-    private static readonly EulerCall Euler = IdentityEuler;
-    private static bool unexpectedRotation;
     private const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
-
-    // 1.0.30 initializes ZDO's identity Euler constant through a Unity native call.
-    private static void IdentityEuler(ref Rotation input, out Angles output)
-    {
-        if (input.X != 0f || input.Y != 0f || input.Z != 0f || input.W != 1f) unexpectedRotation = true;
-        output = default;
-    }
 
     private static int Main(string[] args)
     {
@@ -47,11 +35,11 @@ internal static class Program
         helperType.GetField("_invokeLock", F)!.SetValue(helper, new object());
         helperType.GetProperty("Instance", F)!.SetValue(null, helper);
         mono_add_internal_call("UnityEngine.Object::GetOffsetOfInstanceIDInCPlusPlusObject", Marshal.GetFunctionPointerForDelegate(Offset));
-        mono_add_internal_call("UnityEngine.Quaternion::Internal_ToEulerRad_Injected", Marshal.GetFunctionPointerForDelegate(Euler));
+        ZdoIdentityRotation.Register(mono_add_internal_call);
         try
         {
             int result = (int)typeof(Program).Assembly.GetType("Checks", true)!.GetMethod("Run", F)!.Invoke(null, new object[] { args })!;
-            if (unexpectedRotation) throw new InvalidOperationException("The fixture only supports the ZDO identity rotation.");
+            ZdoIdentityRotation.Verify();
             return result;
         }
         catch (Exception e) { System.Console.Error.WriteLine(e); return 1; }

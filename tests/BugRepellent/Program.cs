@@ -42,7 +42,13 @@ internal static class Program
         helperType.GetProperty("Instance", F)!.SetValue(null, helper);
         mono_add_internal_call("UnityEngine.Object::GetOffsetOfInstanceIDInCPlusPlusObject", Marshal.GetFunctionPointerForDelegate(Offset));
         mono_add_internal_call("UnityEngine.Animator::StringToHash_Injected", Marshal.GetFunctionPointerForDelegate(Hash));
-        try { return (int)typeof(Program).Assembly.GetType("Checks", true)!.GetMethod("Run", F)!.Invoke(null, new object[] { args })!; }
+        ZdoIdentityRotation.Register(mono_add_internal_call);
+        try
+        {
+            int result = (int)typeof(Program).Assembly.GetType("Checks", true)!.GetMethod("Run", F)!.Invoke(null, new object[] { args })!;
+            ZdoIdentityRotation.Verify();
+            return result;
+        }
         finally { helperType.GetProperty("Instance", F)!.SetValue(null, null); }
     }
 }

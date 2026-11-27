@@ -24,7 +24,9 @@ The original DLLs and access restrictions remain unchanged. Original effect
 list mutations, TTL expiry, ZDO strings/revisions and AI predicate control flow
 run, while native Unity name/component/start-stop effect operations are
 substituted. The player/scene destruction callbacks are invoked directly.
-Object offset/animation hash initialization has test-only internal-call stubs.
+The host supplies object offset and animation hash initialization. For newer
+game assemblies it also supplies the identity rotation used by the ZDO
+initializer. The fixture fails if the game requests any other rotation.
 The production runtime does not receive these substitutes or any compatibility
 exception. Missing-call warnings from JITted but bypassed engine bodies do not
 constitute game execution; `PASS` and normal host cleanup exit 0 identify the
