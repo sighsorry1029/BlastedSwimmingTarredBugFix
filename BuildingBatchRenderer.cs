@@ -6,7 +6,6 @@ using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using HarmonyLib;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace BlastedSwimmingTarredBugFix;
 
@@ -18,11 +17,6 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     private const int MaxVertices = 65535;
     private const int MergeChecksPerFrame = 256;
     private const int LodChecksPerFrame = 8;
-    private static readonly int Noise = Shader.PropertyToID("_ValueNoise"), VertexNoise = Shader.PropertyToID("_ValueNoiseVertex");
-    private static readonly int Mode = Shader.PropertyToID("_Mode"), ZWrite = Shader.PropertyToID("_ZWrite"),
-        SrcBlend = Shader.PropertyToID("_SrcBlend"), DstBlend = Shader.PropertyToID("_DstBlend");
-    private static readonly int Moveable = Shader.PropertyToID("_MoveableObject"), Triplanar = Shader.PropertyToID("_TriplanarMap"),
-        LocalTriplanar = Shader.PropertyToID("_TriplanarLocalPos");
     private static readonly string[] OtherOwners = { "kg.BatchRenderer", "com.Fire.FiresEasyBakeMeshes", "MidnightsFX.ValheimCommunityPatch",
         "com.chase.valheimenhancededition", "com.chase.perfmod", "com.pup.instancecombiner.safe", "valheim.buildpieceprofiler", "ru.ivest.farlands" };
 
@@ -715,54 +709,6 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
             if (!cell.ByPiece.TryGetValue(piece, out var groups)) cell.ByPiece.Add(piece, groups = new());
             groups.Add(group);
         }
-    }
-
-    internal static bool AllowsMaterial(Material m, Material? poleMaterial = null, Material? staticBodyMaterial = null, bool allowColorVariation = false)
-    {
-        if (!m || !m.shader) return false;
-        if (staticBodyMaterial is null)
-            return m.shader.name == "Custom/Piece" && AllowsMaterialValues(m, poleMaterial, allowColorVariation: allowColorVariation);
-        bool iron = m.name == "iron";
-        return m == staticBodyMaterial && (iron ? m.shader.name == "Standard" : m.name == "stonefence_mat" && m.shader.name == "Custom/StaticRock") &&
-            AllowsMaterialValues(m, poleMaterial, iron);
-    }
-
-    internal static bool HasObjectNoise(Material material) => material.HasProperty(Noise) && material.GetFloat(Noise) != 0f;
-
-    internal static bool AllowsMaterialValues(Material m, Material? poleMaterial = null, bool? standardBody = null, bool allowColorVariation = false,
-        Dictionary<Material, bool>? frameColorChecks = null)
-    {
-        if (standardBody.HasValue)
-        {
-            if (m.renderQueue != (int)RenderQueue.Geometry || HasObjectNoise(m)) return false;
-            return !standardBody.Value || m.HasProperty(Mode) && m.GetFloat(Mode) == 0f &&
-                m.HasProperty(ZWrite) && m.GetFloat(ZWrite) == 1f && m.HasProperty(SrcBlend) && m.GetFloat(SrcBlend) == (int)BlendMode.One &&
-                m.HasProperty(DstBlend) && m.GetFloat(DstBlend) == (int)BlendMode.Zero &&
-                !m.IsKeywordEnabled("_ALPHATEST_ON") && !m.IsKeywordEnabled("_ALPHABLEND_ON") &&
-                !m.IsKeywordEnabled("_ALPHAPREMULTIPLY_ON");
-        }
-        if (poleMaterial is not null)
-            return m == poleMaterial && m.renderQueue == (int)RenderQueue.Geometry &&
-                m.HasProperty(Noise) && m.GetFloat(Noise) == 0.5f &&
-                m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) == 0f;
-        if (!HasObjectNoise(m)) return m.renderQueue < 2500;
-        if (!allowColorVariation) return false;
-        if (frameColorChecks != null && frameColorChecks.TryGetValue(m, out bool known)) return known;
-        // Combining rotated bodies changes their shader's object origin. Only the opaque
-        // vertex-noise variant is opt-in; object-space mapping and moving bodies stay native.
-        bool accepted = m.renderQueue == (int)RenderQueue.Geometry &&
-            m.GetFloat(Noise) is > 0f and <= 1f && m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) is > 0.5f and <= 1f &&
-            (!m.HasProperty(Moveable) || m.GetFloat(Moveable) == 0f) &&
-            (!m.HasProperty(Triplanar) || m.GetFloat(Triplanar) == 0f || !m.HasProperty(LocalTriplanar) || m.GetFloat(LocalTriplanar) == 0f) &&
-            (!m.HasProperty(Mode) || m.GetFloat(Mode) == 0f) && (!m.HasProperty(ZWrite) || m.GetFloat(ZWrite) == 1f) &&
-            (!m.HasProperty(SrcBlend) || m.GetFloat(SrcBlend) == (int)BlendMode.One) &&
-            (!m.HasProperty(DstBlend) || m.GetFloat(DstBlend) == (int)BlendMode.Zero) &&
-            !m.IsKeywordEnabled("_ALPHATEST_ON") && !m.IsKeywordEnabled("_ALPHABLEND_ON") && !m.IsKeywordEnabled("_ALPHAPREMULTIPLY_ON") &&
-            m.GetTag("RenderType", false) == "Opaque";
-        // Unity exposes effective material tags as strings. Read a shared material only
-        // once per validation pass, including any runtime SetOverrideTag change.
-        if (frameColorChecks != null) frameColorChecks[m] = accepted;
-        return accepted;
     }
 
     private void StopSession()

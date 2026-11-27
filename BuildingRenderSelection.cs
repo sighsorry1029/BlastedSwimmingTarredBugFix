@@ -539,7 +539,7 @@ internal sealed class BuildingRenderSelection
         if (!BuildingRenderGroup.SupportsMaterials(_materials, filter.sharedMesh.subMeshCount, poleMaterial, staticBodyMaterial, allowColorVariation))
             return "unsupported material";
         if (allowColorVariation && !poleMaterial && !staticBodyMaterial)
-            foreach (var material in _materials) usesColorVariation |= BuildingBatchRenderer.HasObjectNoise(material);
+            foreach (var material in _materials) usesColorVariation |= BuildingRenderGroup.HasObjectNoise(material);
         if (!r.enabled || !r.gameObject.activeInHierarchy || r.forceRenderingOff ||
             !BuildingMaterialOverrides.TryRead(r, ref _overrideScratch, _materials, out _))
         {
