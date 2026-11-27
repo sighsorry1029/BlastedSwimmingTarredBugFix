@@ -48,6 +48,7 @@ internal static class PieceSnowMaterialOptimization
     };
     private static PatchInfo[] _states = Array.Empty<PatchInfo>();
     private static Patch? _ownPatch;
+    internal static Patch? MeshWeatherObserver { get; set; }
     private static Func<MaterialMan, int, int, float, Delegate, bool>? _sameValue;
     private static ConditionalWeakTable<MaterialMan, Delegate> _queueDelegates = new();
     private static readonly ConditionalWeakTable<MaterialMan, Delegate>.CreateValueCallback CreateQueueDelegate =
@@ -113,7 +114,7 @@ internal static class PieceSnowMaterialOptimization
 
     private static bool ContractUnpatched()
     {
-        if (HarmonyPatchCompatibility.AllowsOnlyTargetTranspiler(_states, _ownPatch)) return true;
+        if (HarmonyPatchCompatibility.AllowsOnlyTargetTranspiler(_states, _ownPatch, MeshWeatherObserver)) return true;
         if (!_warned)
         {
             _warned = true;

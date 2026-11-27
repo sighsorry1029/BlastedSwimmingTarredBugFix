@@ -65,6 +65,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     private Harmony? _sessionPlayerListFontHarmony;
     private Harmony? _craftingTabSoundHarmony;
     private Harmony? _bugRepellentHarmony;
+    private BuildingBatchRenderer? _buildingRenderer;
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static ManualLogSource ModLogger => Log;
@@ -120,6 +121,12 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
         Harmony craftingTabSoundHarmony = new(CraftingTabSoundHarmonyId);
         _craftingTabSoundHarmony = craftingTabSoundHarmony;
         TryInitializeModule("Crafting tab sound", () => CraftingTabSound.TryInstall(craftingTabSoundHarmony));
+        TryInitializeModule("Building render modes", () =>
+        {
+            if (UnityEngine.Application.isBatchMode || UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) return;
+            _buildingRenderer = gameObject.AddComponent<BuildingBatchRenderer>();
+            _buildingRenderer.Configure(Config);
+        });
     }
 
     private void Update()
@@ -130,8 +137,16 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
         }
     }
 
+    private void OnEnable() { if (_buildingRenderer) _buildingRenderer!.enabled = true; }
+
+    private void OnDisable()
+    {
+        if (_buildingRenderer) _buildingRenderer!.enabled = false;
+    }
+
     private void OnDestroy()
     {
+        if (_buildingRenderer) UnityEngine.Object.Destroy(_buildingRenderer);
         StopOptionalRuntimeModule(ref _pieceSnowMaterialHarmony, "unchanged building snow material", PieceSnowMaterialOptimization.Stop);
         StopOptionalRuntimeModule(ref _heightmapCapacityHarmony, "Heightmap initialization capacity", HeightmapInitializeCapacity.Stop);
         StopOptionalRuntimeModule(ref _runtimeObjectGuardsHarmony, "runtime object guards", RuntimeObjectGuards.Stop);

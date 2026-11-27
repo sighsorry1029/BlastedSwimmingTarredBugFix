@@ -1,0 +1,805 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using BepInEx.Bootstrap;
+using BepInEx.Configuration;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace BlastedSwimmingTarredBugFix;
+
+// Activate and validate persistent renderers after the game's late material and visual updates.
+[DefaultExecutionOrder(32000)]
+internal sealed class BuildingBatchRenderer : MonoBehaviour
+{
+    internal const int MinimumSlots = 8;
+    private const int MaxVertices = 65535;
+    private const int MergeChecksPerFrame = 256;
+    private const int LodChecksPerFrame = 8;
+    private static readonly int Noise = Shader.PropertyToID("_ValueNoise"), VertexNoise = Shader.PropertyToID("_ValueNoiseVertex");
+    private static readonly int Mode = Shader.PropertyToID("_Mode"), ZWrite = Shader.PropertyToID("_ZWrite"),
+        SrcBlend = Shader.PropertyToID("_SrcBlend"), DstBlend = Shader.PropertyToID("_DstBlend");
+    private static readonly int Moveable = Shader.PropertyToID("_MoveableObject"), Triplanar = Shader.PropertyToID("_TriplanarMap"),
+        LocalTriplanar = Shader.PropertyToID("_TriplanarLocalPos");
+    private static readonly string[] OtherOwners = { "kg.BatchRenderer", "com.Fire.FiresEasyBakeMeshes", "MidnightsFX.ValheimCommunityPatch",
+        "com.chase.valheimenhancededition", "com.chase.perfmod", "com.pup.instancecombiner.safe", "valheim.buildpieceprofiler", "ru.ivest.farlands" };
+
+    private sealed class Cell
+    {
+        internal readonly HashSet<WearNTear> Pieces = new();
+        internal readonly List<BuildingRenderGroup> Groups = new();
+        internal readonly Dictionary<WearNTear, List<BuildingRenderGroup>> ByPiece = new();
+        internal readonly List<GameObject> InactiveRoots = new();
+        internal readonly List<MeshRenderer> UnavailablePanels = new();
+        internal readonly List<WearNTear> WaitingDry = new();
+        internal float NextRecoveryCheck;
+        internal float Due = float.PositiveInfinity;
+        internal IEnumerator<bool>? Rebuild;
+        internal long BuildTicks;
+        internal bool StaleCandidate, Retried;
+        private int _recoveryOffset;
+
+        internal bool HasRecovered(float now, ref MaterialPropertyBlock? scratch, List<Material> materials)
+        {
+            int panelEnd = InactiveRoots.Count + UnavailablePanels.Count;
+            int count = panelEnd + WaitingDry.Count;
+            if (now < NextRecoveryCheck || count == 0) return false;
+            NextRecoveryCheck = now + 1f;
+            for (int i = 0; i < Math.Min(16, count); i++)
+            {
+                if (_recoveryOffset >= count) _recoveryOffset = 0;
+                int slot = _recoveryOffset++;
+                if (slot < InactiveRoots.Count)
+                {
+                    var root = InactiveRoots[slot];
+                    if (root && root.activeInHierarchy && root.TryGetComponent<WearNTear>(out var wear) &&
+                        wear.isActiveAndEnabled && BuildingRenderSelection.ActiveBody(wear)) return true;
+                }
+                else if (slot < panelEnd)
+                {
+                    var panel = UnavailablePanels[slot - InactiveRoots.Count];
+                    if (panel && panel.enabled && panel.gameObject.activeInHierarchy && !panel.forceRenderingOff &&
+                        BuildingMaterialOverrides.TryRead(panel, ref scratch, materials, out _)) return true;
+                }
+                else if (BuildingRenderSelection.IsDryIntact(WaitingDry[slot - panelEnd])) return true;
+            }
+            return false;
+        }
+    }
+
+    private ConfigEntry<bool>? _setting;
+    private ConfigEntry<bool>? _benchmarkSetting;
+    private bool _settledLastFrame;
+    private BuildingBatchBenchmark? _benchmark;
+    private BuildingBatchSurvey? _survey;
+    private ZNetScene? _scene;
+    private bool _requested, _active;
+    private string _reason = "";
+    private Harmony? _hooks;
+    private static BuildingBatchRenderer? _listener;
+    private readonly Queue<WearNTear> _pending = new();
+    private readonly Dictionary<Vector3Int, Cell> _cells = new();
+    private readonly Dictionary<WearNTear, Cell> _membership = new();
+    private readonly Dictionary<Renderer, (Cell Cell, BuildingRenderGroup Group, int Slot)> _mergedOwners = new();
+    private readonly List<BuildingRenderGroup> _cameraGroups = new();
+    private readonly Stack<Camera> _renderingCameras = new();
+    private int _cameraLayers, _cameraFrame;
+    private readonly List<Vector3Int> _empty = new();
+    private readonly BuildingRenderSelection _selection = new();
+    private MaterialPropertyBlock? _overrideScratch;
+    private readonly List<Material> _sharedMaterials = new(1);
+    private readonly Dictionary<Material, bool> _frameColorChecks = new();
+    private int _drawn, _nativeBatches, _checkedSlots, _auditOffset, _lodAuditOffset;
+    private double _lastWorkMs, _lastValidationMs;
+    private long _meshEventTicks;
+    private double _lastMeshEventMs;
+    private bool _timeMeshEvents;
+    private bool _reported;
+    private double _maxCellMs, _maxSliceMs;
+    private int _builtCells;
+
+    internal void Configure(ConfigFile config)
+    {
+        _setting = config.Bind("Client rendering", "Building render mode", false,
+            "Merge compatible static building meshes on this client. Wood grain and stone color may vary on merged pieces.");
+        _benchmarkSetting = config.Bind("Client rendering", "Building render benchmark", false,
+            "Run one Off/On/Off comparison in a loaded world. Close settings and keep the same view. Results go to LogOutput.log. Uncheck to cancel. Clears automatically when finished.");
+        _survey = new BuildingBatchSurvey(this);
+    }
+
+    private void StartBenchmark(ZNetScene scene, Player player)
+    {
+        if (OtherRendererOwner() is string owner)
+        {
+            BuildingBatchBenchmark.Report($"unavailable: {owner} handles building rendering.");
+            _benchmarkSetting!.Value = false;
+            return;
+        }
+        _benchmark = new BuildingBatchBenchmark(scene, player);
+        BuildingBatchBenchmark.Report("started. Surveying structures before the Off/On/Off comparison. Close settings and keep the same view.");
+    }
+
+    private void EndBenchmark(string? reason)
+    {
+        var run = _benchmark;
+        if (run == null) return;
+        _benchmark = null;
+        _survey?.CancelBenchmark();
+        run.Dispose();
+        _benchmarkSetting!.Value = false;
+        if (reason != null) BuildingBatchBenchmark.Report($"cancelled: {reason}. Returning to configured rendering settings.");
+    }
+
+    private void StartBenchmarkSurvey(BuildingBatchBenchmark run)
+    {
+        run.SurveyStarted = true;
+        if (_survey!.TryStartBenchmark(success =>
+        {
+            if (_benchmark != run) return;
+            if (!success) { EndBenchmark("survey interrupted"); return; }
+            run.BeginTiming();
+        })) return;
+        EndBenchmark("could not start the building survey");
+    }
+
+    internal static bool IsMerging => _listener?._active == true;
+    internal bool IsBenchmarking => _benchmark != null;
+    private bool WantsMerge => _benchmark?.WantsMerge ?? _setting?.Value == true;
+
+    private void LateUpdate()
+    {
+        if (_setting == null || _benchmarkSetting == null) return;
+        if (!_setting.Value && !_requested && !_benchmarkSetting.Value && !IsBenchmarking) return;
+        var player = Player.m_localPlayer;
+        var localScene = player ? ZNetScene.instance : null;
+        try
+        {
+            if (_benchmark is { } run)
+            {
+                if (!_benchmarkSetting.Value) EndBenchmark("disabled in settings");
+                else if (!localScene || !player || localScene != run.Scene || player != run.Player)
+                    EndBenchmark("local world or player changed");
+            }
+            else if (_benchmarkSetting.Value && localScene && player)
+                StartBenchmark(localScene!, player!);
+
+            bool wanted = WantsMerge;
+            var scene = wanted ? localScene : null;
+            if (_benchmark is { Stage: not BuildingBatchBenchmark.Phase.Survey } measuring &&
+                wanted == _requested && ReferenceEquals(scene, _scene))
+                ObservePreviousFrame(measuring);
+            // Completing a window can advance the phase or return control to the saved settings.
+            wanted = WantsMerge;
+            scene = wanted ? localScene : null;
+            _timeMeshEvents = IsBenchmarking && wanted;
+            if (_requested != wanted || !ReferenceEquals(scene, _scene))
+            {
+                StopSession();
+                _requested = wanted;
+                _scene = scene;
+                _reason = "";
+                if (wanted && scene) StartSession();
+            }
+            if (_active) Frame();
+            if (_benchmark is { Stage: BuildingBatchBenchmark.Phase.Survey, SurveyStarted: false } pending && !_active)
+                StartBenchmarkSurvey(pending);
+            else if (_benchmark != null && wanted && !_active)
+                EndBenchmark(_reason);
+        }
+        catch (Exception ex)
+        {
+            EndBenchmark(ex.Message);
+            StopSession();
+            _reason = "Disabled for this mode/world following a render failure: " + ex.Message;
+            LiquidStuckFixPlugin.Log.LogWarning(_reason);
+        }
+    }
+
+    private void ObservePreviousFrame(BuildingBatchBenchmark run)
+    {
+        var window = run.Window;
+        if (!Application.isFocused || Time.timeScale <= 0f || global::Console.IsVisible() || Menu.IsVisible() || TextInput.IsVisible() ||
+            run.WantsMerge != _active || (_active && (!_settledLastFrame || _pending.Count != 0)))
+        {
+            window.Reset();
+            return;
+        }
+        // The interval and render counters both describe the preceding frame.
+        int before = window.Count;
+        bool full = window.Record(Time.unscaledDeltaTime, _lastWorkMs, _drawn, _lastValidationMs, _checkedSlots, _nativeBatches, _lastMeshEventMs);
+        if (window.Count > before) run.CaptureDraw(before);
+        if (full && run.FinishWindow(window)) EndBenchmark(null);
+    }
+
+    private static string? OtherRendererOwner()
+    {
+        foreach (string id in Chainloader.PluginInfos.Keys)
+            if (OtherOwners.Contains(id, StringComparer.OrdinalIgnoreCase) ||
+                id.StartsWith("com.Skarif.ValheimPerformanceOverhaul", StringComparison.OrdinalIgnoreCase))
+                return id;
+        return null;
+    }
+
+    private void StartSession()
+    {
+        if (OtherRendererOwner() is string id)
+        {
+            _reason = $"Building renderer ownership reserved for installed plugin {id}.";
+            LiquidStuckFixPlugin.Log.LogInfo(_reason);
+            return;
+        }
+        _hooks = new Harmony(LiquidStuckFixPlugin.ModGuid + ".ClientBuildingRendering");
+        _hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "Start", Type.EmptyTypes),
+            postfix: new HarmonyMethod(typeof(BuildingBatchRenderer), nameof(Started)));
+        _hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "OnDestroy", Type.EmptyTypes),
+            prefix: new HarmonyMethod(typeof(BuildingBatchRenderer), nameof(Destroying)));
+        InstallMeshHooks(_hooks);
+        _listener = this;
+        foreach (var wear in WearNTear.GetAllInstances()) _pending.Enqueue(wear);
+        _active = true;
+    }
+
+    private static void Started(WearNTear __instance) => _listener?._pending.Enqueue(__instance);
+    private static void Destroying(WearNTear __instance) => _listener?.Forget(__instance);
+
+    private static void InstallMeshHooks(Harmony hooks)
+    {
+        var owner = typeof(BuildingBatchRenderer);
+        var weather = new HarmonyMethod(owner, nameof(WeatherUpdated));
+        var snow = AccessTools.DeclaredMethod(typeof(WearNTear), "UpdateSnowVisual", Type.EmptyTypes);
+        hooks.Patch(snow, postfix: weather);
+        PieceSnowMaterialOptimization.MeshWeatherObserver = HarmonyLib.Public.Patching.PatchManager.ToPatchInfo(snow)
+            .postfixes.Single(p => p.owner == hooks.Id && p.PatchMethod == weather.method);
+        hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "UpdateWear", new[] { typeof(float) }), postfix: weather);
+        hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "SetHealthVisual", new[] { typeof(float), typeof(bool) }),
+            prefix: new HarmonyMethod(owner, nameof(HealthStarting)), postfix: new HarmonyMethod(owner, nameof(HealthFinished)));
+        hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "RPC_CreateFragments", new[] { typeof(long) }),
+            prefix: new HarmonyMethod(owner, nameof(BeforeFragments)));
+        BuildingFragmentVisibility.Install(hooks);
+        var container = AccessTools.Inner(typeof(MaterialMan), "PropertyContainer");
+        if (AccessTools.DeclaredField(container, "m_assignedRenderers")?.FieldType != typeof(List<Renderer>))
+            throw new MissingFieldException("MaterialMan.PropertyContainer", "m_assignedRenderers");
+        var update = AccessTools.DeclaredMethod(container, "UpdateBlock", Type.EmptyTypes);
+        BuildingMaterialOverrides.Install(hooks, update);
+        hooks.Patch(update,
+            postfix: new HarmonyMethod(owner, nameof(MaterialApplied)));
+    }
+
+    private static void HealthStarting(WearNTear __instance, out (bool Tracked, GameObject? Body) __state)
+    {
+        var listener = _listener;
+        __state = default;
+        if (listener is null) return;
+        long start = listener.StartEventTimer();
+        if (listener._membership.ContainsKey(__instance))
+            __state = (true, BuildingRenderSelection.ActiveBody(__instance));
+        listener.FinishEventTimer(start);
+    }
+
+    private static void HealthFinished(WearNTear __instance, (bool Tracked, GameObject? Body) __state)
+    {
+        if (__state.Tracked && BuildingRenderSelection.ActiveBody(__instance) != __state.Body)
+            _listener?.InvalidatePiece(__instance);
+    }
+
+    private static void BeforeFragments(WearNTear __instance) => _listener?.InvalidatePiece(__instance);
+
+    // WearNTear has already switched the actual visuals. Restore the affected body before rendering.
+    private static void WeatherUpdated(WearNTear __instance)
+    {
+        var listener = _listener;
+        if (listener is null || !listener._membership.TryGetValue(__instance, out var cell) ||
+            !cell.ByPiece.TryGetValue(__instance, out var groups)) return;
+        long start = listener.StartEventTimer();
+        bool removed = false;
+        for (int i = groups.Count - 1; i >= 0; i--)
+        {
+            if (!groups[i].RequiresDryIntact) continue;
+            if (!removed && BuildingRenderSelection.IsDryIntact(__instance)) break;
+            listener.RemoveGroup(cell, groups[i]);
+            groups.RemoveAt(i);
+            removed = true;
+        }
+        if (removed) listener.ScheduleRebuild(cell);
+        listener.FinishEventTimer(start);
+    }
+
+    private void InvalidatePiece(WearNTear wear)
+    {
+        long start = StartEventTimer();
+        if (_membership.TryGetValue(wear, out var cell)) InvalidatePiece(cell, wear);
+        FinishEventTimer(start);
+    }
+
+    // Highlights, snow and fire are queued. Use the renderers actually updated by MaterialMan.
+    private static void MaterialApplied(List<Renderer> ___m_assignedRenderers)
+    {
+        var listener = _listener;
+        if (listener is null || listener._mergedOwners.Count == 0) return;
+        long start = listener.StartEventTimer();
+        foreach (var r in ___m_assignedRenderers)
+            if (r is not null && listener._mergedOwners.TryGetValue(r, out var owner) &&
+                (!r || !owner.Group.PropertiesMatch(owner.Slot)))
+            {
+                listener.RemoveGroup(owner.Cell, owner.Group);
+                listener.ScheduleRebuild(owner.Cell);
+            }
+        listener.FinishEventTimer(start);
+    }
+
+    private long StartEventTimer() => _timeMeshEvents ? Stopwatch.GetTimestamp() : 0;
+    private void FinishEventTimer(long start)
+    {
+        if (start != 0) _meshEventTicks += Stopwatch.GetTimestamp() - start;
+    }
+
+    private void ReleaseGroup(BuildingRenderGroup group)
+    {
+        if (group.NeedsCameraRange && _cameraGroups.Remove(group) && _cameraGroups.Count == 0)
+        {
+            Camera.onPreCull -= BeforeCameraCull;
+            Camera.onPostRender -= AfterCameraRender;
+            _renderingCameras.Clear();
+            _cameraLayers = 0;
+        }
+        for (int i = 0; i < group.SourceCount; i++)
+        {
+            var source = group.Source(i);
+            if (_mergedOwners.TryGetValue(source, out var owner) && owner.Group == group)
+                _mergedOwners.Remove(source);
+        }
+        group.Dispose();
+    }
+
+    private void BeforeCameraCull(Camera camera)
+    {
+        if ((camera.cullingMask & _cameraLayers) == 0) return;
+        if (_cameraFrame != Time.frameCount)
+        {
+            _cameraFrame = Time.frameCount;
+            _renderingCameras.Clear();
+        }
+        _renderingCameras.Push(camera);
+        ApplyCameraRange(camera);
+    }
+
+    private void AfterCameraRender(Camera camera)
+    {
+        if (_renderingCameras.Count == 0 || _renderingCameras.Peek() != camera) return;
+        _renderingCameras.Pop();
+        // A reflection or manually rendered camera may have interrupted another camera.
+        if (_renderingCameras.Count != 0) ApplyCameraRange(_renderingCameras.Peek());
+    }
+
+    private void ApplyCameraRange(Camera camera)
+    {
+        var position = Vector3.zero;
+        float factor = 0f;
+        if (camera.cameraType == CameraType.Game && !camera.stereoEnabled && !camera.orthographic &&
+            QualitySettings.maximumLODLevel == 0 && camera.TryGetCullingParameters(out var culling))
+        {
+            var lod = culling.lodParameters;
+            position = lod.cameraPosition;
+            if (!lod.isOrthographic && lod.fieldOfView > 0f && lod.fieldOfView < 180f)
+                factor = 0.8f * QualitySettings.lodBias / (2f * Mathf.Tan(lod.fieldOfView * Mathf.Deg2Rad * 0.5f));
+        }
+        foreach (var group in _cameraGroups) group.ApplyCameraRange(position, factor);
+    }
+
+    private void Restore(Cell cell)
+    {
+        CancelBuild(cell);
+        foreach (var group in cell.Groups) ReleaseGroup(group);
+        cell.Groups.Clear();
+        cell.ByPiece.Clear();
+    }
+
+    private void RemoveGroup(Cell cell, BuildingRenderGroup group)
+    {
+        if (cell.Groups.Remove(group)) ReleaseGroup(group);
+    }
+
+    private void InvalidatePiece(Cell cell, WearNTear piece)
+    {
+        if (cell.ByPiece.TryGetValue(piece, out var groups))
+        {
+            foreach (var group in groups) RemoveGroup(cell, group);
+            cell.ByPiece.Remove(piece);
+        }
+        ScheduleRebuild(cell);
+    }
+
+    private void ScheduleRebuild(Cell cell)
+    {
+        ScheduleRebuild(cell, Time.unscaledTime);
+    }
+
+    private static void CancelBuild(Cell cell)
+    {
+        cell.Rebuild?.Dispose();
+        cell.Rebuild = null;
+        cell.BuildTicks = 0;
+    }
+
+    private void ScheduleRebuild(Cell cell, float now)
+    {
+        if (cell.Rebuild != null)
+        {
+            CancelBuild(cell);
+            cell.Due = now + 0.2f;
+        }
+        else cell.Due = Mathf.Min(cell.Due, now + 0.2f);
+        cell.StaleCandidate = cell.Retried = false;
+        _settledLastFrame = false;
+        _reported = false;
+    }
+
+    private void Forget(WearNTear wear)
+    {
+        if (!_membership.TryGetValue(wear, out var cell)) return;
+        _membership.Remove(wear);
+        cell.Pieces.Remove(wear);
+        InvalidatePiece(cell, wear);
+    }
+
+    private void Track(WearNTear wear, float now)
+    {
+        if (!wear || _membership.ContainsKey(wear) || !_selection.CanTrack(wear, _scene)) return;
+        var key = CellAt(wear.transform.position);
+        if (!_cells.TryGetValue(key, out var cell)) _cells.Add(key, cell = new Cell());
+        cell.Pieces.Add(wear);
+        _membership.Add(wear, cell);
+        ScheduleRebuild(cell, now);
+    }
+
+    private void Frame()
+    {
+        float now = Time.unscaledTime;
+        long start = Stopwatch.GetTimestamp();
+        long deadline = start + Stopwatch.Frequency / 500;
+        bool builtOrQueued = _pending.Count > 0;
+        while (_pending.Count > 0 && Stopwatch.GetTimestamp() < deadline)
+            Track(_pending.Dequeue(), now);
+        _drawn = _checkedSlots = _nativeBatches = 0;
+        bool settling = _pending.Count > 0;
+        foreach (var pair in _cells)
+        {
+            var cell = pair.Value;
+            if (cell.Pieces.Count == 0) { _empty.Add(pair.Key); continue; }
+            if (float.IsPositiveInfinity(cell.Due) && cell.HasRecovered(now, ref _overrideScratch, _sharedMaterials))
+            {
+                cell.Due = now;
+                cell.Retried = false;
+                _reported = false;
+            }
+            if (cell.Due <= now && Stopwatch.GetTimestamp() < deadline)
+            {
+                builtOrQueued = true;
+                AdvanceBuild(cell, deadline);
+            }
+            if (!float.IsPositiveInfinity(cell.Due)) settling = true;
+        }
+        foreach (var key in _empty) _cells.Remove(key);
+        _empty.Clear();
+
+        // Walk one contiguous section of the stable groups per frame. The final slice may be short.
+        int slotBase = 0, lodBase = 0;
+        _frameColorChecks.Clear();
+        long validationTicks = 0;
+        bool timing = IsBenchmarking;
+        foreach (var cell in _cells.Values)
+        {
+            for (int i = cell.Groups.Count - 1; i >= 0; i--)
+            {
+                var group = cell.Groups[i];
+                long phaseStart = timing ? Stopwatch.GetTimestamp() : 0;
+                int first = Math.Max(0, _auditOffset - slotBase);
+                int end = Math.Min(group.SourceCount, _auditOffset + MergeChecksPerFrame - slotBase);
+                slotBase += group.SourceCount;
+                bool valid = group.ValidateFrameState(_frameColorChecks);
+                for (int j = first; valid && j < end; j++)
+                {
+                    _checkedSlots++;
+                    valid = group.ValidateSource(j);
+                }
+                int lodEnd = Math.Min(group.OriginalLodCount, _lodAuditOffset + LodChecksPerFrame - lodBase);
+                for (int j = Math.Max(0, _lodAuditOffset - lodBase); valid && j < lodEnd; j++)
+                    valid = group.ValidateLodLayout(j);
+                lodBase += group.OriginalLodCount;
+                if (timing) validationTicks += Stopwatch.GetTimestamp() - phaseStart;
+                if (!valid)
+                {
+                    ReleaseGroup(group);
+                    cell.Groups.RemoveAt(i);
+                    ScheduleRebuild(cell, now);
+                    settling = true;
+                    continue;
+                }
+                if (group.DrawingProxy)
+                {
+                    _drawn += group.SourceCount;
+                    _nativeBatches += group.ProxyRendererCount;
+                }
+            }
+        }
+        _auditOffset = _auditOffset + MergeChecksPerFrame < slotBase ? _auditOffset + MergeChecksPerFrame : 0;
+        _lodAuditOffset = _lodAuditOffset + LodChecksPerFrame < lodBase ? _lodAuditOffset + LodChecksPerFrame : 0;
+        _lastValidationMs = validationTicks * 1000d / Stopwatch.Frequency;
+        _lastMeshEventMs = _meshEventTicks * 1000d / Stopwatch.Frequency;
+        _meshEventTicks = 0;
+        _lastWorkMs = (Stopwatch.GetTimestamp() - start) * 1000d / Stopwatch.Frequency;
+        _settledLastFrame = !builtOrQueued && !settling;
+        if (timing && !settling && !_reported)
+        {
+            _reported = true;
+            if (_builtCells != 0)
+                LiquidStuckFixPlugin.Log.LogInfo(FormattableString.Invariant($"blasted_batchbuild rebuiltCells={_builtCells} slowestCellMs={_maxCellMs:F2} slowestSliceMs={_maxSliceMs:F2}"));
+            _builtCells = 0;
+            _maxCellMs = _maxSliceMs = 0;
+        }
+    }
+
+    internal static Vector3Int CellAt(Vector3 position) => new(Mathf.FloorToInt(position.x / 16f),
+        Mathf.FloorToInt(position.y / 8f), Mathf.FloorToInt(position.z / 16f));
+
+    private readonly HashSet<string> _warned = new();
+
+    private void AdvanceBuild(Cell cell, long deadline)
+    {
+        long start = IsBenchmarking ? Stopwatch.GetTimestamp() : 0;
+        cell.Rebuild ??= Build(cell).GetEnumerator();
+        bool more;
+        do { more = cell.Rebuild.MoveNext(); }
+        while (more && Stopwatch.GetTimestamp() < deadline);
+        if (start != 0)
+        {
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            cell.BuildTicks += elapsed;
+            _maxSliceMs = Math.Max(_maxSliceMs, elapsed * 1000d / Stopwatch.Frequency);
+            if (!more)
+            {
+                _builtCells++;
+                _maxCellMs = Math.Max(_maxCellMs, cell.BuildTicks * 1000d / Stopwatch.Frequency);
+            }
+        }
+        if (more) return;
+        CancelBuild(cell);
+        // A direct renderer edit can race a staged group without a WearNTear callback.
+        // Recollect once after this build. A persistently unsupported group stays native.
+        bool retry = cell.StaleCandidate && !cell.Retried;
+        cell.StaleCandidate = false;
+        cell.Retried |= retry;
+        cell.Due = retry ? Time.unscaledTime + 0.2f : float.PositiveInfinity;
+        cell.NextRecoveryCheck = Time.unscaledTime + 1f;
+    }
+
+    private IEnumerable<bool> Build(Cell cell)
+    {
+        while (cell.Groups.Count > 0)
+        {
+            int last = cell.Groups.Count - 1;
+            var group = cell.Groups[last];
+            cell.Groups.RemoveAt(last);
+            ReleaseGroup(group);
+            yield return true;
+        }
+        cell.ByPiece.Clear();
+        cell.InactiveRoots.Clear();
+        cell.UnavailablePanels.Clear();
+        cell.WaitingDry.Clear();
+        var units = new List<BuildingRenderSelection.Unit>();
+        var cohorts = new Dictionary<BuildingRenderGroup.Cohort, List<(BuildingRenderSelection.Unit Unit, int Vertices)>>();
+        foreach (var piece in cell.Pieces)
+        {
+            units.Clear();
+            if (piece) _selection.Collect(piece, units, cell.InactiveRoots, cell.UnavailablePanels, cell.WaitingDry, _scene);
+            foreach (var unit in units)
+            {
+                long cost = 0;
+                foreach (var stage in unit.Stages)
+                    foreach (var source in stage)
+                    {
+                        var mesh = source.GetComponent<MeshFilter>().sharedMesh;
+                        // Unity may copy the same vertex buffer for more than one material batch.
+                        cost += (long)mesh.vertexCount * mesh.subMeshCount;
+                    }
+                if (cost > MaxVertices) continue;
+                var key = new BuildingRenderGroup.Cohort(unit);
+                if (!cohorts.TryGetValue(key, out var entries)) cohorts.Add(key, entries = new());
+                entries.Add((unit, (int)cost));
+            }
+            yield return true;
+        }
+
+        var chunk = new List<BuildingRenderSelection.Unit>();
+        foreach (var eligible in cohorts.Values)
+        {
+            // Test density before splitting. Eight two-material Ashlands roof arches
+            // qualify together, but only six fit within a single mesh budget.
+            if (eligible.Sum(entry => entry.Unit.Stages[0].Length) < MinimumSlots ||
+                BuildingRenderSelection.KeepNativeCohort(eligible)) continue;
+            chunk.Clear();
+            int vertices = 0;
+            foreach (var entry in eligible)
+            {
+                if (vertices + entry.Vertices > MaxVertices)
+                {
+                    foreach (var step in BuildChunk(cell, chunk)) yield return step;
+                    chunk.Clear();
+                    vertices = 0;
+                }
+                chunk.Add(entry.Unit);
+                vertices += entry.Vertices;
+            }
+            foreach (var step in BuildChunk(cell, chunk)) yield return step;
+        }
+    }
+
+    private IEnumerable<bool> BuildChunk(Cell cell, List<BuildingRenderSelection.Unit> units)
+    {
+        if (units.Count == 0 || units.Count == 1 && units[0].Stages[0].Length < MinimumSlots) yield break;
+        var first = units[0];
+        var stages = new MeshRenderer[first.Stages.Length][];
+        for (int level = 0; level < stages.Length; level++)
+            stages[level] = units.SelectMany(unit => unit.Stages[level]).ToArray();
+
+        Vector3 reference = Vector3.zero;
+        if (first.Lod)
+        {
+            foreach (var unit in units) reference += unit.ReferencePoint;
+            reference /= units.Count;
+        }
+        var group = new BuildingRenderGroup(stages, reference, units);
+        bool registered = false;
+        try
+        {
+            using var preparation = group.Prepare(stages, first.WorldSize, first.Heights, reference, units).GetEnumerator();
+            while (true)
+            {
+                bool more;
+                try
+                {
+                    more = preparation.MoveNext();
+                    if (!more && group.NearRendererCount < group.OriginalNearDrawCount)
+                    {
+                        for (int i = 0; i < group.SourceCount; i++)
+                            if (_mergedOwners.ContainsKey(group.Source(i)))
+                                throw new InvalidOperationException("Building source already has a replacement.");
+                        if (group.TryActivate(units, _selection, _scene))
+                        {
+                            RegisterGroup(cell, group, units);
+                            registered = true;
+                        }
+                        else cell.StaleCandidate = true;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or UnityException)
+                {
+                    // RegisterGroup only mutates the live indices after TryActivate succeeds.
+                    // Also roll back partial registration if a source vanished during activation.
+                    if (cell.Groups.Remove(group))
+                    {
+                        ReleaseGroup(group);
+                        foreach (var groups in cell.ByPiece.Values) groups.Remove(group);
+                    }
+                    cell.StaleCandidate = true;
+                    if (_warned.Add(ex.Message)) LiquidStuckFixPlugin.Log.LogWarning($"Keeping original building geometry: {ex.Message}");
+                    break;
+                }
+                if (!more) break;
+                yield return true;
+            }
+        }
+        finally { if (!registered) group.Dispose(); }
+        yield return true;
+    }
+
+    private void RegisterGroup(Cell cell, BuildingRenderGroup group, List<BuildingRenderSelection.Unit> units)
+    {
+        cell.Groups.Add(group);
+        if (group.NeedsCameraRange)
+        {
+            if (_cameraGroups.Count == 0)
+            {
+                Camera.onPreCull += BeforeCameraCull;
+                Camera.onPostRender += AfterCameraRender;
+            }
+            _cameraGroups.Add(group);
+            for (int i = 0; i < group.SourceCount; i++) _cameraLayers |= 1 << group.Source(i).gameObject.layer;
+        }
+        for (int i = 0; i < group.SourceCount; i++) _mergedOwners.Add(group.Source(i), (cell, group, i));
+        foreach (var piece in units.Select(unit => unit.Piece).Distinct())
+        {
+            if (!cell.ByPiece.TryGetValue(piece, out var groups)) cell.ByPiece.Add(piece, groups = new());
+            groups.Add(group);
+        }
+    }
+
+    internal static bool AllowsMaterial(Material m, Material? poleMaterial = null, Material? staticBodyMaterial = null, bool allowColorVariation = false)
+    {
+        if (!m || !m.shader) return false;
+        if (staticBodyMaterial is null)
+            return m.shader.name == "Custom/Piece" && AllowsMaterialValues(m, poleMaterial, allowColorVariation: allowColorVariation);
+        bool iron = m.name == "iron";
+        return m == staticBodyMaterial && (iron ? m.shader.name == "Standard" : m.name == "stonefence_mat" && m.shader.name == "Custom/StaticRock") &&
+            AllowsMaterialValues(m, poleMaterial, iron);
+    }
+
+    internal static bool HasObjectNoise(Material material) => material.HasProperty(Noise) && material.GetFloat(Noise) != 0f;
+
+    internal static bool AllowsMaterialValues(Material m, Material? poleMaterial = null, bool? standardBody = null, bool allowColorVariation = false,
+        Dictionary<Material, bool>? frameColorChecks = null)
+    {
+        if (standardBody.HasValue)
+        {
+            if (m.renderQueue != (int)RenderQueue.Geometry || HasObjectNoise(m)) return false;
+            return !standardBody.Value || m.HasProperty(Mode) && m.GetFloat(Mode) == 0f &&
+                m.HasProperty(ZWrite) && m.GetFloat(ZWrite) == 1f && m.HasProperty(SrcBlend) && m.GetFloat(SrcBlend) == (int)BlendMode.One &&
+                m.HasProperty(DstBlend) && m.GetFloat(DstBlend) == (int)BlendMode.Zero &&
+                !m.IsKeywordEnabled("_ALPHATEST_ON") && !m.IsKeywordEnabled("_ALPHABLEND_ON") &&
+                !m.IsKeywordEnabled("_ALPHAPREMULTIPLY_ON");
+        }
+        if (poleMaterial is not null)
+            return m == poleMaterial && m.renderQueue == (int)RenderQueue.Geometry &&
+                m.HasProperty(Noise) && m.GetFloat(Noise) == 0.5f &&
+                m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) == 0f;
+        if (!HasObjectNoise(m)) return m.renderQueue < 2500;
+        if (!allowColorVariation) return false;
+        if (frameColorChecks != null && frameColorChecks.TryGetValue(m, out bool known)) return known;
+        // Combining rotated bodies changes their shader's object origin. Only the opaque
+        // vertex-noise variant is opt-in; object-space mapping and moving bodies stay native.
+        bool accepted = m.renderQueue == (int)RenderQueue.Geometry &&
+            m.GetFloat(Noise) is > 0f and <= 1f && m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) is > 0.5f and <= 1f &&
+            (!m.HasProperty(Moveable) || m.GetFloat(Moveable) == 0f) &&
+            (!m.HasProperty(Triplanar) || m.GetFloat(Triplanar) == 0f || !m.HasProperty(LocalTriplanar) || m.GetFloat(LocalTriplanar) == 0f) &&
+            (!m.HasProperty(Mode) || m.GetFloat(Mode) == 0f) && (!m.HasProperty(ZWrite) || m.GetFloat(ZWrite) == 1f) &&
+            (!m.HasProperty(SrcBlend) || m.GetFloat(SrcBlend) == (int)BlendMode.One) &&
+            (!m.HasProperty(DstBlend) || m.GetFloat(DstBlend) == (int)BlendMode.Zero) &&
+            !m.IsKeywordEnabled("_ALPHATEST_ON") && !m.IsKeywordEnabled("_ALPHABLEND_ON") && !m.IsKeywordEnabled("_ALPHAPREMULTIPLY_ON") &&
+            m.GetTag("RenderType", false) == "Opaque";
+        // Unity exposes effective material tags as strings. Read a shared material only
+        // once per validation pass, including any runtime SetOverrideTag change.
+        if (frameColorChecks != null) frameColorChecks[m] = accepted;
+        return accepted;
+    }
+
+    private void StopSession()
+    {
+        _benchmark?.Window.Reset();
+        _settledLastFrame = false;
+        if (ReferenceEquals(_listener, this)) _listener = null;
+        foreach (var cell in _cells.Values) Restore(cell);
+        _mergedOwners.Clear();
+        BuildingFragmentVisibility.Clear();
+        BuildingMaterialOverrides.Clear();
+        _overrideScratch = null;
+        _sharedMaterials.Clear();
+        _frameColorChecks.Clear();
+        _cells.Clear(); _membership.Clear(); _pending.Clear(); _empty.Clear();
+        _selection.Clear();
+        _warned.Clear();
+        _maxCellMs = _maxSliceMs = 0;
+        _builtCells = 0;
+        _active = false;
+        _drawn = _nativeBatches = _checkedSlots = _auditOffset = _lodAuditOffset = 0;
+        _lastWorkMs = _lastValidationMs = _lastMeshEventMs = 0d;
+        _meshEventTicks = 0;
+        _reported = false;
+        if (_hooks != null)
+        {
+            PieceSnowMaterialOptimization.MeshWeatherObserver = null;
+            _hooks.UnpatchSelf();
+            _hooks = null;
+        }
+    }
+
+    private void OnDisable()
+    {
+        EndBenchmark("building renderer disabled");
+        StopSession();
+        _requested = false;
+        _scene = null;
+    }
+}

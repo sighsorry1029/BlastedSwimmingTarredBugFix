@@ -123,6 +123,8 @@ internal static class Checks
             foreign.UnpatchSelf();
             StateChecks(native);
             HookChecks(foreign);
+            if (mod.GetType("BlastedSwimmingTarredBugFix.BuildingBatchRenderer") is { } building)
+                MeshObserverChecks(building, native, foreign);
             AllocationChecks();
             Call("Stop"); Check(!Enabled, "Stop disables helper");
             MaterialMan manager = Manager(701); GameObject go = Live<GameObject>(702); object container = Add(manager, go); Props(container).Add(71, Property(.5f));
@@ -250,6 +252,32 @@ internal static class Checks
         var allocated = (Func<long>)Delegate.CreateDelegate(typeof(Func<long>), typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", F)!);
         long before = allocated(); for (int i = 0; i < 10000; i++) Write(manager, go, 71, .5f, false); long bytes = allocated() - before;
         Check(bytes == 0 && QueueList(manager).Count == 0, "warm same-value path zero allocation: " + bytes);
+    }
+
+    private static void MeshObserverChecks(Type building, Harmony mesh, Harmony foreign)
+    {
+        var observer = Module.GetProperty("MeshWeatherObserver", F)!;
+        try
+        {
+            // Install the real visual observer alone. UpdateWear needs a full Unity physics runtime.
+            mesh.Patch(Original, postfix: new HarmonyMethod(building.GetMethod("WeatherUpdated", F)));
+            var registration = HarmonyLib.Public.Patching.PatchManager.ToPatchInfo(Original).postfixes.Single(p => p.owner == mesh.Id);
+            observer.SetValue(null, registration);
+            Check((bool)Call("ContractUnpatched")!, "own visual observer permits unchanged snow write skip");
+            foreign.Patch(Original, postfix: new HarmonyMethod(typeof(Checks), nameof(Hook)));
+            Check(!(bool)Call("ContractUnpatched")!, "another snow postfix still restores original writes");
+            foreign.UnpatchSelf();
+            Check((bool)Call("ContractUnpatched")!, "removing foreign postfix leaves compatible observer");
+            observer.SetValue(null, null);
+            Check(!(bool)Call("ContractUnpatched")!, "unregistered visual observer gets no exemption");
+        }
+        finally
+        {
+            observer.SetValue(null, null);
+            foreign.UnpatchSelf();
+            mesh.UnpatchSelf();
+        }
+        Check((bool)Call("ContractUnpatched")!, "removing mesh hooks restores the original snow contract");
     }
 
     private static IEnumerable<CodeInstruction> ChangeThreshold(IEnumerable<CodeInstruction> source)
