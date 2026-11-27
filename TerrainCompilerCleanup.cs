@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
@@ -36,7 +38,7 @@ internal static class TerrainCompilerCleanup
     private struct Group
     {
         internal int Winner, Count;
-        internal bool Blocked;
+        internal bool Blocked, SnowTerrain;
     }
 
     private static readonly List<(MethodBase Target, MethodInfo Hook)> Installed = new();
@@ -55,6 +57,11 @@ internal static class TerrainCompilerCleanup
     private static AccessTools.FieldRef<TerrainComp, uint> _lastRevision = null!;
     private static AccessTools.FieldRef<TerrainComp, ZNetView> _view = null!;
     private static AccessTools.FieldRef<TerrainComp, Heightmap> _heightmap = null!;
+    private static int _terrainVersion;
+    private static AccessTools.FieldRef<TerrainComp, double> _snowTime = null!;
+    private static AccessTools.FieldRef<TerrainComp, bool[]> _snowSettled = null!, _modifiedPaint = null!;
+    private static AccessTools.FieldRef<TerrainComp, Color[]> _paintMask = null!;
+    private static AccessTools.FieldRef<TerrainComp, int> _pitch = null!;
     private static AccessTools.FieldRef<ZNetScene, Dictionary<ZDO, ZNetView>> _sceneInstances = null!;
     private static bool _enabled, _busy, _warned;
     private static int _generation;
@@ -115,6 +122,22 @@ internal static class TerrainCompilerCleanup
         _view = AccessTools.FieldRefAccess<TerrainComp, ZNetView>("m_nview");
         _heightmap = AccessTools.FieldRefAccess<TerrainComp, Heightmap>("m_hmap");
         _sceneInstances = AccessTools.FieldRefAccess<ZNetScene, Dictionary<ZDO, ZNetView>>("m_instances");
+        FieldInfo? version = AccessTools.DeclaredField(typeof(TerrainComp), "terrainCompVersion");
+        _terrainVersion = version?.IsLiteral == true && version.GetRawConstantValue() is int value ? value : 0;
+        if (_terrainVersion == 2)
+        {
+            try
+            {
+                _snowTime = AccessTools.FieldRefAccess<TerrainComp, double>("m_lastSnowTimerIncrement");
+                _snowSettled = AccessTools.FieldRefAccess<TerrainComp, bool[]>("m_snowSettled");
+                _modifiedPaint = AccessTools.FieldRefAccess<TerrainComp, bool[]>("m_modifiedPaint");
+                _paintMask = AccessTools.FieldRefAccess<TerrainComp, Color[]>("m_paintMask");
+                _pitch = AccessTools.FieldRefAccess<TerrainComp, int>("m_pitch");
+            }
+            catch (ArgumentException) { _terrainVersion = 0; }
+        }
+        if (_terrainVersion != 1 && _terrainVersion != 2)
+            LiquidStuckFixPlugin.Log.LogWarning("Unknown terrain snow contract; duplicate terrain groups will be retained.");
     }
 
     internal static void LoadPrefix(TerrainComp __instance)
@@ -186,6 +209,15 @@ internal static class TerrainCompilerCleanup
                 Groups[groupIndex] = group;
             }
 
+            for (int i = 0; i < Groups.Count; i++)
+            {
+                Group group = Groups[i];
+                if (group.Blocked || group.Count < 2 || _terrainVersion == 1) continue;
+                group.Blocked = _terrainVersion != 2;
+                if (!group.Blocked) group.SnowTerrain = MayHaveSnow(Entries[group.Winner]);
+                Groups[i] = group;
+            }
+
             // Complete validation before the first mutation, then revalidate the
             // survivor and candidate at each deletion boundary.
             for (int i = 0; i < Entries.Count; i++)
@@ -195,7 +227,10 @@ internal static class TerrainCompilerCleanup
                 if (group.Blocked || group.Winner < 0) continue;
                 Entry keeper = Entries[group.Winner];
                 if (!ReferenceEquals(entry.Heightmap, keeper.Heightmap) ||
-                    !Current(entry, manager, instances, checkOwner: true))
+                    !Current(entry, manager, instances, checkOwner: true) ||
+                    (group.Count > 1 && _terrainVersion == 2 &&
+                     ((i != group.Winner && !SameLiveSnow(keeper.Comp, entry.Comp, group.SnowTerrain)) ||
+                      !MatchesSavedSnow(entry, group.SnowTerrain))))
                 {
                     group.Blocked = true;
                     Groups[entry.Group] = group;
@@ -212,7 +247,7 @@ internal static class TerrainCompilerCleanup
                 if (group.Blocked || group.Count < 2 || group.Winner == i) continue;
                 Entry keeper = Entries[group.Winner];
                 if (spare.Uid == keeper.Uid || !Current(keeper, manager, instances, true) ||
-                    !Current(spare, manager, instances, true))
+                    !Current(spare, manager, instances, true) || !SameLiveSnow(keeper.Comp, spare.Comp, group.SnowTerrain))
                 {
                     group.Blocked = true;
                     Groups[spare.Group] = group;
@@ -223,7 +258,7 @@ internal static class TerrainCompilerCleanup
                     spare.View.ClaimOwnership();
                     // Claim only an unowned candidate, never steal from a peer.
                     if (!Current(keeper, manager, instances, true) || !Current(spare, manager, instances, false) ||
-                        !spare.View.IsOwner())
+                        !spare.View.IsOwner() || !SameLiveSnow(keeper.Comp, spare.Comp, group.SnowTerrain))
                     {
                         group.Blocked = true;
                         Groups[spare.Group] = group;
@@ -338,6 +373,118 @@ internal static class TerrainCompilerCleanup
         return position.Equals(entry.Position) && entry.Zdo.GetPosition().Equals(position) &&
                position.x == hmapPosition.x && position.z == hmapPosition.z &&
                ZoneSystem.GetZone(position).Equals(entry.Zone) && _duplicates.Contains(entry.Comp);
+    }
+
+    private static bool MayHaveSnow(Entry keeper)
+    {
+        // Outside snowy terrain, a different green channel can just be cultivation.
+        // If a heightmap has no usable biome data, compare the paint conservatively.
+        try
+        {
+            return WorldGenerator.instance == null || WorldGenerator.IsDeepnorth(keeper.Position.x, keeper.Position.z)
+                || keeper.Heightmap.HaveBiome(Heightmap.Biome.DeepNorth);
+        }
+        catch (Exception) { return true; }
+    }
+
+    private readonly struct SnowState
+    {
+        internal readonly double Time;
+        internal readonly int Pitch;
+        internal readonly bool[] Modified, Settled;
+        internal readonly Color[] Paint;
+
+        internal SnowState(TerrainComp comp)
+        {
+            Time = _snowTime(comp);
+            Pitch = _pitch(comp);
+            Modified = _modifiedPaint(comp);
+            Settled = _snowSettled(comp);
+            Paint = _paintMask(comp);
+        }
+
+        internal bool Valid => !double.IsNaN(Time) && !double.IsInfinity(Time) && Pitch > 0 &&
+            Modified != null && (long)Pitch * Pitch == Modified.Length && Settled?.Length == Modified.Length &&
+            Paint?.Length == Modified.Length;
+
+        internal bool MatchesCell(int index, bool modified, float green) =>
+            Modified[index] == modified && (!modified ||
+                (!float.IsInfinity(green) && Paint[index].g == green));
+    }
+
+    private static bool SameLiveSnow(TerrainComp keeper, TerrainComp spare, bool snowTerrain)
+    {
+        if (_terrainVersion == 1) return true;
+        SnowState a = new(keeper), b = new(spare);
+        if (!a.Valid || !b.Valid || a.Time != b.Time || a.Pitch != b.Pitch) return false;
+        if (!snowTerrain && a.Time == 0) return true;
+        for (int i = 0; i < a.Modified.Length; i++)
+        {
+            if (!b.MatchesCell(i, a.Modified[i], a.Paint[i].g) ||
+                (a.Modified[i] && a.Settled[i] != b.Settled[i])) return false;
+        }
+        return true;
+    }
+
+    // A snow tick can change the live clock before yielding or skip a paint-only
+    // save. Prove each live projection agrees with its own durable record once
+    // before mutation. Current then protects that revision across callbacks.
+    private static bool MatchesSavedSnow(Entry entry, bool snowTerrain)
+    {
+        SnowState live = new(entry.Comp);
+        if (!live.Valid) return false;
+        bool comparePaint = snowTerrain || live.Time != 0;
+        byte[]? data = entry.Zdo.GetByteArray(ZDOVars.s_TCData);
+        if (data == null)
+            return live.Time == 0 && (!comparePaint || Array.IndexOf(live.Modified, true) < 0);
+
+        try
+        {
+            using var source = new MemoryStream(data, writable: false);
+            using var gzip = new GZipStream(source, CompressionMode.Decompress);
+            using var reader = new BinaryReader(new BufferedStream(gzip));
+            int version = reader.ReadInt32();
+            if ((version != 1 && version != 2) || reader.ReadInt32() != entry.Operations) return false;
+            // The last operation position (3 floats) and radius occupy 16 bytes.
+            reader.ReadInt64();
+            reader.ReadInt64();
+            int heights = reader.ReadInt32();
+            if (heights != live.Modified.Length) return false;
+            for (int i = 0; i < heights; i++)
+                if (reader.ReadBoolean()) reader.ReadInt64(); // level and smooth deltas
+
+            int paints = reader.ReadInt32();
+            int width = live.Pitch - 1;
+            bool legacyEdges = paints != live.Modified.Length;
+            if (legacyEdges && (width < 2 || paints != (long)width * width)) return false;
+            for (int i = 0; i < paints; i++)
+            {
+                bool modified = reader.ReadBoolean();
+                float green = 0f;
+                if (modified)
+                {
+                    reader.ReadSingle();
+                    green = reader.ReadSingle();
+                    reader.ReadInt64(); // blue and alpha
+                }
+                if (!comparePaint) continue;
+                if (!legacyEdges)
+                {
+                    if (!live.MatchesCell(i, modified, green)) return false;
+                    continue;
+                }
+                // Load expands old width² masks by repeating the last row and column.
+                int x = i % width, y = i / width, cell = y * live.Pitch + x;
+                if (!live.MatchesCell(cell, modified, green) ||
+                    (x == width - 1 && !live.MatchesCell(cell + 1, modified, green)) ||
+                    (y == width - 1 && !live.MatchesCell(cell + live.Pitch, modified, green)) ||
+                    (i == paints - 1 && !live.MatchesCell(cell + live.Pitch + 1, modified, green))) return false;
+            }
+            double savedTime = version == 2 ? reader.ReadDouble() : 0d;
+            return savedTime == live.Time && reader.BaseStream.ReadByte() == -1;
+        }
+        catch (IOException) { return false; }
+        catch (InvalidDataException) { return false; }
     }
 
     private static bool Prefer(Entry candidate, Entry current) =>

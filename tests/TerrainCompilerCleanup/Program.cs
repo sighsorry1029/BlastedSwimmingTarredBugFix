@@ -15,7 +15,19 @@ internal static class Program
     private static extern void mono_add_internal_call(string name, IntPtr callback);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int OffsetCall();
     private static readonly OffsetCall Offset = () => 0;
+    [StructLayout(LayoutKind.Sequential)] private struct Rotation { public float X, Y, Z, W; }
+    [StructLayout(LayoutKind.Sequential)] private struct Angles { public float X, Y, Z; }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void EulerCall(ref Rotation input, out Angles output);
+    private static readonly EulerCall Euler = IdentityEuler;
+    private static bool unexpectedRotation;
     private const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+
+    // 1.0.30 initializes ZDO's identity Euler constant through a Unity native call.
+    private static void IdentityEuler(ref Rotation input, out Angles output)
+    {
+        if (input.X != 0f || input.Y != 0f || input.Z != 0f || input.W != 1f) unexpectedRotation = true;
+        output = default;
+    }
 
     private static int Main(string[] args)
     {
@@ -35,9 +47,12 @@ internal static class Program
         helperType.GetField("_invokeLock", F)!.SetValue(helper, new object());
         helperType.GetProperty("Instance", F)!.SetValue(null, helper);
         mono_add_internal_call("UnityEngine.Object::GetOffsetOfInstanceIDInCPlusPlusObject", Marshal.GetFunctionPointerForDelegate(Offset));
+        mono_add_internal_call("UnityEngine.Quaternion::Internal_ToEulerRad_Injected", Marshal.GetFunctionPointerForDelegate(Euler));
         try
         {
-            return (int)typeof(Program).Assembly.GetType("Checks", true)!.GetMethod("Run", F)!.Invoke(null, new object[] { args })!;
+            int result = (int)typeof(Program).Assembly.GetType("Checks", true)!.GetMethod("Run", F)!.Invoke(null, new object[] { args })!;
+            if (unexpectedRotation) throw new InvalidOperationException("The fixture only supports the ZDO identity rotation.");
+            return result;
         }
         catch (Exception e) { System.Console.Error.WriteLine(e); return 1; }
         finally { helperType.GetProperty("Instance", F)!.SetValue(null, null); }
@@ -51,6 +66,7 @@ internal static class Checks
     private static int assertions, sequence, frame = 100, rebuilds, claims;
     private static bool throwDestroy;
     private static Action<Fixture>? afterDestroy;
+    private static Action? afterClaim;
     private static readonly List<IntPtr> Tokens = new();
     private static readonly Dictionary<Component, Transform> Transforms = new();
     private static readonly Dictionary<Component, GameObject> Objects = new();
@@ -66,6 +82,7 @@ internal static class Checks
     private static HashSet<TerrainComp> Duplicates => (HashSet<TerrainComp>)AccessTools.Field(typeof(TerrainComp), "s_duplicateInstances").GetValue(null);
     private static MethodInfo Cleanup => AccessTools.DeclaredMethod(typeof(TerrainComp), "TryCleanInvalidTCs");
     private static MethodInfo Load => AccessTools.DeclaredMethod(typeof(TerrainComp), "Load");
+    private static readonly FieldInfo? SnowSettled = typeof(TerrainComp).GetField("m_snowSettled", F);
     private static object? Call(string name, params object?[] args) => Module.GetMethod(name, F)!.Invoke(null, args);
     private static void Check(bool value, string message) { assertions++; if (!value) throw new Exception(message); }
     private static void Set(object target, string name, object? value) => AccessTools.Field(target.GetType(), name).SetValue(target, value);
@@ -118,13 +135,14 @@ internal static class Checks
                 "test uses original access restrictions");
 
             EmptyCases(); MultiZoneCases(); TieCases(); LoadCases(); IdentityCases(); OwnershipCases();
+            if (SnowSettled != null) SnowCases();
             RevalidationCases(); RebuildCases(); LifecycleCases(ours, native);
             System.Console.WriteLine($"PASS: {assertions} final merged terrain cleanup checks; original game {typeof(TerrainComp).Assembly.ManifestModule.ModuleVersionId}. Native Unity terrain/network execution was substituted.");
             return 0;
         }
         finally
         {
-            throwDestroy = false; afterDestroy = null;
+            throwDestroy = false; afterDestroy = null; afterClaim = null;
             Call("Stop"); ours.UnpatchSelf(); native.UnpatchSelf();
             Instances.Clear(); Duplicates.Clear();
             AccessTools.Field(typeof(ZNetScene), "s_instance").SetValue(null, null);
@@ -144,7 +162,7 @@ internal static class Checks
     private static bool Log() => false;
     private static bool Claim(ZNetView __instance)
     {
-        claims++; Owner(__instance.GetZDO(), 0x60); return false;
+        claims++; Owner(__instance.GetZDO(), 0x60); afterClaim?.Invoke(); return false;
     }
     private static bool Destroy(ZNetScene __instance, GameObject go)
     {
@@ -168,7 +186,7 @@ internal static class Checks
         Call("SceneShutdownPrefix");
         Instances.Clear(); Duplicates.Clear(); Fixtures.Clear(); Heightmaps.Clear(); Deleted.Clear(); PendingNativeDestruction.Clear();
         Transforms.Clear(); Objects.Clear(); Positions.Clear();
-        claims = rebuilds = 0; throwDestroy = false; afterDestroy = null; frame++;
+        claims = rebuilds = 0; throwDestroy = false; afterDestroy = null; afterClaim = null; frame++;
         var scene = Alive<ZNetScene>(); var manager = Raw<ZDOMan>(); var net = Alive<ZNet>();
         SceneViews = new Dictionary<ZDO, ZNetView>(); ManagerZdos = new Dictionary<ZDOID, ZDO>();
         Set(scene, "m_instances", SceneViews); Set(manager, "m_objectsByID", ManagerZdos); Set(manager, "m_sessionID", 71L);
@@ -187,7 +205,7 @@ internal static class Checks
     {
         Transform transform = Alive<Transform>(); Transforms.Add(comp, transform); Objects.Add(comp, go); Positions.Add(transform, position);
     }
-    private static Fixture New(int zone, int operations, long user = 71, uint? id = null, bool load = true)
+    private static Fixture New(int zone, int operations, long user = 71, uint? id = null, bool load = true, int width = 1)
     {
         Vector3 position = new Vector3(zone * 64f, 0f, 0f);
         if (!Heightmaps.TryGetValue(zone, out Heightmap hmap))
@@ -199,22 +217,33 @@ internal static class Checks
         f.Zdo.Persistent = true; f.Zdo.Created = true;
         Set(f.Zdo, "m_prefab", "_TerrainCompiler".GetStableHashCode()); Set(f.Zdo, "m_position", position);
         Set(f.View, "m_zdo", f.Zdo); Set(f.Comp, "m_nview", f.View); Set(f.Comp, "m_hmap", hmap);
-        Set(f.Comp, "m_initialized", true); Set(f.Comp, "m_operations", operations); Set(f.Comp, "m_width", 1);
-        Set(f.Comp, "m_pitch", 2); Set(f.Comp, "m_size", 64f);
-        Set(f.Comp, "m_modifiedHeight", new bool[4]); Set(f.Comp, "m_levelDelta", new float[4]); Set(f.Comp, "m_smoothDelta", new float[4]);
-        Set(f.Comp, "m_modifiedPaint", new bool[4]); Set(f.Comp, "m_paintMask", new Color[4]);
+        int cells = (width + 1) * (width + 1);
+        Set(f.Comp, "m_initialized", true); Set(f.Comp, "m_operations", operations); Set(f.Comp, "m_width", width);
+        Set(f.Comp, "m_pitch", width + 1); Set(f.Comp, "m_size", 64f);
+        Set(f.Comp, "m_modifiedHeight", new bool[cells]); Set(f.Comp, "m_levelDelta", new float[cells]); Set(f.Comp, "m_smoothDelta", new float[cells]);
+        Set(f.Comp, "m_modifiedPaint", new bool[cells]); Set(f.Comp, "m_paintMask", new Color[cells]);
+        SnowSettled?.SetValue(f.Comp, new bool[cells]);
         Map(f.Comp, f.Object, position); Map(f.View, f.Object, position);
         Fixtures.Add(f.Object, f); SceneViews.Add(f.Zdo, f.View); ManagerZdos.Add(f.Zdo.m_uid, f.Zdo);
         Instances.Add(f.Comp); Duplicates.Add(f.Comp);
-        if (load) { PutData(f, operations); Check((bool)Load.Invoke(f.Comp, null)!, "original terrain payload loaded"); }
+        if (load) { PutData(f, operations, cells); Check((bool)Load.Invoke(f.Comp, null)!, "original terrain payload loaded"); }
         else Set(f.Comp, "m_lastDataRevision", f.Zdo.DataRevision);
         return f;
     }
-    private static void PutData(Fixture f, int operations, int heightLength = 4)
+    private static void PutData(Fixture f, int operations, int heightLength = 4, int version = 1, float?[]? green = null)
     {
-        var package = new ZPackage(); package.Write(1); package.Write(operations); package.Write(Vector3.zero); package.Write(0f);
+        var package = new ZPackage(); package.Write(version); package.Write(operations); package.Write(Vector3.zero); package.Write(0f);
         package.Write(heightLength); for (int i = 0; i < heightLength; i++) package.Write(false);
-        package.Write(4); for (int i = 0; i < 4; i++) package.Write(false);
+        int paintLength = green?.Length ?? heightLength;
+        package.Write(paintLength);
+        for (int i = 0; i < paintLength; i++)
+        {
+            float? value = green?[i];
+            package.Write(value.HasValue);
+            if (!value.HasValue) continue;
+            package.Write(0f); package.Write(value.Value); package.Write(0f); package.Write(0f);
+        }
+        if (version >= 2) package.Write(0d);
         int key = (int)typeof(ZDO).Assembly.GetType("ZDOVars", true)!.GetField("s_TCData", F)!.GetValue(null)!;
         bool persistent = f.Zdo.Persistent; f.Zdo.Persistent = false;
         f.Zdo.Set(key, Utils.Compress(package.GetArray())); f.Zdo.Persistent = persistent;
@@ -302,6 +331,132 @@ internal static class Checks
             "original owner Save advances the consumed terrain revision");
         CleanupPrefix(saved);
         Check(Kept(saved) && !Kept(keeper), "healthy load receipt remains valid through a legitimate original owner Save");
+    }
+
+    private static void SaveAndLoadSnow(Fixture f, double time, float green)
+    {
+        bool[] modified = Get<bool[]>(f.Comp, "m_modifiedPaint");
+        Color[] mask = Get<Color[]>(f.Comp, "m_paintMask");
+        modified[1] = true;
+        mask[1] = new Color(0f, green, 0f, 0f);
+        Set(f.Comp, "m_lastSnowTimerIncrement", time);
+        uint previousRevision = f.Zdo.DataRevision;
+        f.Zdo.Persistent = false;
+        try { AccessTools.DeclaredMethod(typeof(TerrainComp), "Save", new[] { typeof(bool) }).Invoke(f.Comp, new object[] { true }); }
+        finally { f.Zdo.Persistent = true; }
+        modified[1] = false;
+        mask[1] = default;
+        Set(f.Comp, "m_lastSnowTimerIncrement", 0d);
+        Check(f.Zdo.DataRevision > previousRevision && (bool)Load.Invoke(f.Comp, null)! &&
+            modified[1] && mask[1].g == green && Get<double>(f.Comp, "m_lastSnowTimerIncrement") == time,
+            "original Save(true) and Load round-trip the v2 snow record");
+    }
+
+    private static void SnowCases()
+    {
+        foreach (var data in new (int operations, double time, float green)[]
+                 { (7, 500d, .625f), (6, 500d, .625f), (7, 100d, .625f), (6, 500d, .125f) })
+        {
+            Reset();
+            var keeper = New(0, 7, 71, 3);
+            var matching = New(0, 1);
+            var divergent = New(0, data.operations, 71, 8);
+            SaveAndLoadSnow(keeper, 100d, .125f);
+            SaveAndLoadSnow(matching, 100d, .125f);
+            SaveAndLoadSnow(divergent, data.time, data.green);
+            Owner(matching.Zdo, 0);
+            var otherKeeper = New(1, 8);
+            var otherSpare = New(1, 2);
+            SaveAndLoadSnow(otherKeeper, 200d, .375f);
+            SaveAndLoadSnow(otherSpare, 200d, .375f);
+
+            Check(!CleanupPrefix(divergent), "snow conflict keeps deletion under per-zone control");
+            Check(Kept(keeper) && Kept(matching) && Kept(divergent) &&
+                Duplicates.Contains(keeper.Comp) && Duplicates.Contains(matching.Comp) && Duplicates.Contains(divergent.Comp),
+                "divergent snow defers every candidate in its zone, including a matching spare");
+            Check(claims == 0 && matching.Zdo.GetOwner() == 0 && Get<int>(keeper.Hmap, "m_doLateUpdate") == 0,
+                "snow conflict is found before ownership claim or terrain rebuild");
+            Check(Kept(otherKeeper) && !Kept(otherSpare) && Deleted.Count == 1 && Get<int>(otherKeeper.Hmap, "m_doLateUpdate") > 0,
+                "another zone with equivalent v2 snow completes normal operation-count selection");
+        }
+
+        Reset();
+        var first = New(0, 7);
+        var second = New(0, 2);
+        SaveAndLoadSnow(first, 100d, .125f);
+        SaveAndLoadSnow(second, 500d, .625f);
+        Set(first.Comp, "m_lastSnowTimerIncrement", 500d);
+        Get<Color[]>(first.Comp, "m_paintMask")[1].g = .625f;
+        CleanupPrefix(first);
+        Check(Kept(first) && Kept(second) && Deleted.Count == 0,
+            "matching live snow cannot hide divergent saved records");
+
+        Reset();
+        first = New(0, 7); second = New(0, 2);
+        SaveAndLoadSnow(first, 100d, .125f);
+        SaveAndLoadSnow(second, 100d, .125f);
+        Get<bool[]>(second.Comp, "m_snowSettled")[1] = true;
+        CleanupPrefix(first);
+        Check(Kept(first) && Kept(second) && Deleted.Count == 0,
+            "modified cells with different live settled state are retained");
+        Get<bool[]>(second.Comp, "m_snowSettled")[1] = false;
+        Owner(second.Zdo, 0);
+        afterClaim = () => Get<Color[]>(second.Comp, "m_paintMask")[1].g = .625f;
+        CleanupPrefix(first);
+        Check(claims == 1 && Kept(first) && Kept(second) && Deleted.Count == 0,
+            "unsaved snow change during ownership claim blocks the subsequent destroy");
+
+        Reset();
+        first = New(0, 7); second = New(0, 2); var third = New(0, 1);
+        foreach (var record in new[] { first, second, third }) SaveAndLoadSnow(record, 100d, .125f);
+        afterDestroy = _ => Set(first.Comp, "m_lastSnowTimerIncrement", 500d);
+        CleanupPrefix(first);
+        Check(Deleted.Count == 1 && Kept(first) && (Kept(second) || Kept(third)) && Duplicates.Contains(first.Comp),
+            "unsaved keeper timer change in a destroy callback stops further deletions");
+
+        Reset();
+        first = New(0, 7); second = New(0, 2);
+        PutData(second, 2, version: 3);
+        Check((bool)Load.Invoke(second.Comp, null)!, "original reader accepts an unrecognized version with a v2-shaped body");
+        CleanupPrefix(first);
+        Check(Kept(first) && Kept(second) && Deleted.Count == 0, "unknown saved format defers cleanup");
+        PutData(second, 2);
+        Check((bool)Load.Invoke(second.Comp, null)!, "original reader loads a recognized v1 replacement");
+        Set(second.Comp, "m_lastSnowTimerIncrement", double.NaN);
+        CleanupPrefix(first);
+        Check(Kept(first) && Kept(second) && Deleted.Count == 0, "nonfinite live timer defers cleanup");
+
+        Reset();
+        first = New(0, 7); second = New(0, 2);
+        SaveAndLoadSnow(first, 0d, .125f);
+        SaveAndLoadSnow(second, 0d, .625f);
+        var corners = new[] { BiomeSector.EmptyMeadows, BiomeSector.EmptyMeadows, BiomeSector.EmptyMeadows, BiomeSector.EmptyEdge };
+        Set(first.Hmap, "m_cornerBiomes", corners);
+        FieldInfo generator = AccessTools.Field(typeof(WorldGenerator), "m_instance");
+        object? previous = generator.GetValue(null);
+        generator.SetValue(null, Raw<WorldGenerator>());
+        try
+        {
+            CleanupPrefix(first);
+            Check(Kept(first) && Kept(second), "a Deep North corner protects snow before the first timer tick");
+            corners[3] = BiomeSector.EmptyMeadows;
+            CleanupPrefix(first);
+            Check(Kept(first) && !Kept(second), "ordinary green terrain paint in the Meadows preserves operation-count selection");
+        }
+        finally { generator.SetValue(null, previous); }
+
+        Reset();
+        first = New(0, 7, load: false, width: 2);
+        second = New(0, 2, load: false, width: 2);
+        PutData(first, 7, 9, green: new float?[] { null, .25f, .5f, .75f });
+        PutData(second, 2, 9, 2, new float?[] { null, .25f, .25f, .5f, .75f, .75f, .5f, .75f, .75f });
+        Check((bool)Load.Invoke(first.Comp, null)! && (bool)Load.Invoke(second.Comp, null)!,
+            "original reader loads legacy width-squared and current pitch-squared masks");
+        Get<Color[]>(first.Comp, "m_paintMask")[0].g = .875f; // inactive in both saved records
+        Get<Color[]>(second.Comp, "m_paintMask")[1].r = .5f; // active cell's snow channel still matches
+        CleanupPrefix(first);
+        Check(Kept(first) && !Kept(second),
+            "legacy edge expansion, inactive green and an unrelated active red channel preserve equivalent snow");
     }
     private static void IdentityCases()
     {

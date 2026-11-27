@@ -7,7 +7,7 @@ Fixes stuck swimming and tarred states, with additional fixes and optimizations 
 
 - **Water and tar:** Fixes stuck swimming or tarred states, including after teleports and missed trigger exits.
 - **Object cleanup:** Handles invalid scene objects, incomplete creature cleanup and stale references in effect areas.
-- **Terrain:** Keeps the most-modified terrain compiler in each zone and skips unchanged snow rebuilds.
+- **Terrain:** Keeps the most-modified terrain compiler in each zone when duplicates agree on snow state. Conflicting records stay in place. Skips unchanged snow rebuilds.
 - **Runtime optimizations:** Reduces repeated allocations and lookups in equipment modifiers, collision handling, hotbars, cooking, building support and terrain initialization.
 - **Effects and audio:** Skips completed fades and redundant building snow material updates, and prevents duplicate looping-sound registration.
 - **Crafting:** Prevents duplicate sound and vibration effects from Craft / Upgrade tab clicks.
