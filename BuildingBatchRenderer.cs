@@ -96,7 +96,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
 
     internal void Configure(ConfigFile config)
     {
-        _setting = config.Bind("Client rendering", "Building render mode", false,
+        _setting = config.Bind("Client rendering", "Building render mode", true,
             "Merge compatible static building meshes on this client. Wood grain and stone color may vary on merged pieces.");
         _benchmarkSetting = config.Bind("Client rendering", "Building render benchmark", false,
             "Run one Off/On/Off comparison in a loaded world. Close settings and keep the same view. Results go to LogOutput.log. Uncheck to cancel. Clears automatically when finished.");

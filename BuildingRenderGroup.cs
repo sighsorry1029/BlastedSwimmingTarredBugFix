@@ -211,7 +211,7 @@ internal sealed class BuildingRenderGroup : IDisposable
         if (!allowColorVariation) return false;
         if (frameColorChecks != null && frameColorChecks.TryGetValue(m, out bool known)) return known;
         // Combining rotated bodies changes their shader's object origin. Only the opaque
-        // vertex-noise variant is opt-in; object-space mapping and moving bodies stay native.
+        // vertex-noise variant can merge when color variation is allowed.
         bool accepted = m.renderQueue == (int)RenderQueue.Geometry &&
             m.GetFloat(Noise) is > 0f and <= 1f && m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) is > 0.5f and <= 1f &&
             (!m.HasProperty(Moveable) || m.GetFloat(Moveable) == 0f) &&

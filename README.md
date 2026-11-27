@@ -1,55 +1,62 @@
-# BlastedSwimmingTarredBugFix
+# Blasted Swimming Tarred Bug Fix
 
-![](https://i.ibb.co/V0SWV6Cv/blasted.gif) <br>
-Fixes stuck swimming and tarred states, with additional fixes and optimizations for vanilla Valheim. <br>
+Blasted clears stuck swimming and tarred effects after you leave water or a tar pit, including when you teleport out. It also merges compatible meshes on nearby buildings and ruins.
 
-## Features
+![A Viking suspended above rocky ground in a forest](https://i.ibb.co/V0SWV6Cv/blasted.gif)
 
-- **Water and tar:** Fixes stuck swimming or tarred states, including after teleports and missed trigger exits.
-- **Object cleanup:** Handles invalid scene objects, incomplete creature cleanup and stale references in effect areas.
-- **Terrain:** Keeps the most-modified terrain compiler in each zone when duplicates agree on snow state. Conflicting records stay in place. Skips unchanged snow rebuilds.
-- **Runtime optimizations:** Reduces repeated allocations and lookups in equipment modifiers, collision handling, hotbars, cooking, building support and terrain initialization.
-- **Effects and audio:** Skips completed fades and redundant building snow material updates, and prevents duplicate looping-sound registration.
-- **Building mesh merging:** Combine compatible renderers on nearby buildings and ruins. An optional benchmark compares frame times in your own base.
-- **Crafting:** Prevents duplicate sound and vibration effects from Craft / Upgrade tab clicks.
-- **Bug repellent:** Lets remote creature AI recognize each player's active repellent.
-- **Player list:** Adds Korean font support for names in the F2 panel.
-- **UI cleanup:** Releases graphics settings handlers when a window is destroyed and guards sign and unlock-message updates during teardown or respawn.
+*The swimming bug can follow your character onto dry land.*
 
-### Building mesh merging
+## Other fixes
 
-In the client’s `BepInEx/config/sighsorry.blastedswimmingtarredbugfix.cfg`, both checkboxes under `[Client rendering]` default to `false`.
+### Water and tar
 
-- **Building render mode** enables mesh merging and allows nearby wood and stone pieces to vary slightly in color. Clear the checkbox to restore the original rendering.
-- **Building render benchmark** runs one Off → On → Off comparison. Aim at the completed base, enable the checkbox, close the settings and keep the camera still with the game focused. If enabled before joining a world, the comparison starts when the local player is ready. Clear the checkbox to cancel. When the run ends, the benchmark resets to `false` and your current **Building render mode** takes effect, including any change you made during the run.
+- If the game misses the moment you leave water or tar, your character rechecks contact and clears the old liquid state on dry land. A successful teleport also clears contact with the liquid you left behind.
+- Water and tar stop updating characters, carts and other floating objects that have left their bounds. Leaving one water volume still lets another overlapping volume keep you afloat. Repeated exit events can no longer drive the contact count below zero.
+- Prevents cleanup errors when a partly initialized liquid volume unloads. The game releases only the buffers that volume actually created.
 
-MeshMerge considers static `WearNTear` instances registered in the loaded world, including ruins and pieces placed through HarnessPrefabs. The same visual checks apply to every creator ID. Compatible renderers are grouped within 16 × 8 × 16 m cells. The game keeps control of colliders, support, destruction and drops.
+### Creatures and multiplayer
 
-MeshMerge follows the active intact, worn or broken model. Compatible pieces can keep drawing their bodies together in rain and snow. Rain particles and snow caps keep their original renderers. The arched Grausten roof can merge near the camera in all three health states. Mixed and damaged LODs use the original per-piece distance transitions outside the near range. Lighting and reflections can differ near probe boundaries.
+- Deathsquitos recognize your active bug repellent even when another client or the server controls their AI. Their usual detection rules apply again when the effect expires.
+- When a creature despawns, broken status-effect visuals are cleaned up even if their network object is already gone. If creature removal stops partway through, Blasted clears the leftover character entry and enemy health bar.
+- Area effects drop destroyed characters from their contact lists before applying the next effect.
 
-When the game applies snow levels and UV offsets, pieces with matching values can share a mesh. Changing values, hammer highlights, unknown overrides and per-material overrides return affected geometry to its original renderers. The client can pick stable values up again during a later rebuild. A scan with merging off can therefore report an existing property block as an exclusion.
+### World loading and terrain
 
-Compatible opaque materials can share a mesh even when their grain or shading depends on each piece's position. For example, rotated wooden floors can look different up close. These LOD models use their original renderers near the first distance transition and beyond.
+- Cleans up stale links to destroyed or unloaded network objects that can leave the game waiting for an area that has already loaded.
+- Keeps a temporary object marked for removal while its owner's network deletion is pending, preventing it from being recreated in the meantime.
+- When a zone has duplicate terrain-edit records, Blasted keeps the one with the most recorded edits after checking ownership and snow data. If the live and saved snow records conflict or cannot be verified, it leaves the records in place.
+- In the Deep North, cultivating already modified ground can skip a terrain rebuild when the ground paint and settled snow are unchanged. Edits at tile edges still rebuild normally. Terrain saves and grass updates follow the game's usual rules.
+- Reserves space for terrain heights when a tile initializes and checks for nearby queued rebuilds in one pass. When zones are due to unload, repeated occupancy checks can share one scan within that update.
 
-The original iron ingot stack (`bar_iron_stack`) supports opaque Standard rendering. The stone fence (`stone_fence`) supports its original rock material at close range. Moving structures, preview ghosts and cross-fading LODs keep native rendering. Known competing building renderers take precedence when installed.
+### Crafting, sound and interface
 
-On supported game builds, pieces that choose destruction fragments from visible geometry can also merge. The client tracks which original meshes Unity would see, including individual beams and ruin floors. Valheim uses that visibility when it creates debris. Item drops and network ownership follow the game's normal destruction path.
+- A single click on **Craft** or **Upgrade** no longer plays the same sound or controller vibration twice. Distinct effects on the same click still play.
+- Cooking stations reuse the keys for each slot's item, cooking time and cooking state when reading or saving them.
+- A looping sound source can register only once with the audio manager.
+- The F2 player list can display Korean character names even when the game interface uses another language.
+- Unlock summaries wait for the local player to return if the HUD tries to show one during respawn.
+- Signs skip late text updates once their network data is gone.
+- Destroying the settings window disconnects its graphics controls from future settings updates.
 
-The 4 m core wood pole (`wood_pole_log_4`) draws two body meshes at the same detail level. MeshMerge batches each mesh separately while the intact pole uses its original `logwall` material. Visible snow, damage or hammer highlighting restores the original renderers. The grain shading can vary slightly across merged poles.
+### Equipment, physics and rendering
 
-The benchmark first surveys loaded structures with merging off. It lists eligible near-stage renderers and exclusions by prefab in `BepInEx/LogOutput.log` under `blasted_batchbench survey`. A cell needs at least eight compatible near-stage renderer slots in the same group. Dense groups split into smaller meshes to stay within 65,535 source vertices per chunk, counting each submesh across all stages. A chunk is used only when it reduces the number of near-stage draws. The survey counts candidates before these limits.
+- Reads current equipment bonuses directly from supported fields across all eight equipped slots, including trinkets. Changes to equipped items still take effect normally.
+- Reuses the names for regular and alternate hotbar inputs across frames.
+- Avoids temporary arrays in three-axis distance checks and when reading contact points for characters, impact effects and floating terrain.
+- Building support checks reuse the piece's transform and search its own colliders directly. Support strength and collapse rules stay the same.
+- Skips rewriting a building material when its snow level is already correct. A completed material fade also stops reapplying its final values to the same renderers.
+- On merged buildings and ruins, hammer highlights use the original renderers. When a piece breaks, the game can still choose debris from the parts that were visible.
 
-The center of the HUD announces when timing starts, finishes or is cancelled. Each phase measures 900 settled frames. At a steady 100 FPS that is 9 seconds per phase, plus time for the survey, warmup and mesh rebuilding. Search the same log for the three `blasted_batchbench summary` lines to compare average, p95 and p99 frame times, the source slots drawn by merged groups and, when Unity supplies the counter, average and median scene draw calls. In the On phase, `coverage=merged` confirms that merged geometry drew at that viewpoint. For `coverage=no-audited-sources`, check the survey for exclusions. `coverage=native-at-sampled-view` means the original renderers drew at that viewpoint.
+### Building rendering
+
+**Building render mode** is on by default for new configurations. Building support, damage and drops still follow the game's rules. Wood grain and stone shading can look different up close. Turn merging off if you prefer the original appearance. Updates keep your saved choice.
 
 ## Compatibility
 
-Building mesh merging works with ESP 1.41's structure tooltips. You can keep your ESP tooltip settings and use the hammer to inspect individual pieces.
+ESP structure tooltips and hammer highlighting still work on merged pieces. If Valheim Community Patch or another recognized building renderer is installed, Blasted leaves building rendering to it.
 
 MagicPlugin fixes are maintained in InteropFixes.
 
-## Credits
+Blasted includes liquid cleanup from MyPitsDontLeak by AzumattDev and scene cleanup from Scenic by ComfyMods. Installing either original gives it priority for its own fix. [MyPitsDontLeak (MIT-0)](https://github.com/AzumattDev/MyPitsDontLeak) · [Scenic (GPL-3.0)](https://github.com/redseiko/ComfyMods/tree/main/Scenic)
 
-- [MyPitsDontLeak](https://github.com/AzumattDev/MyPitsDontLeak) by AzumattDev (MIT-0)
-- [Scenic](https://github.com/redseiko/ComfyMods/tree/main/Scenic) by ComfyMods (GPL-3.0)
-
-[Source code](https://github.com/sighsorry1029/BlastedSwimmingTarredBugFix)
+[GitHub repository](https://github.com/sighsorry1029/BlastedSwimmingTarredBugFix)

@@ -123,10 +123,17 @@ public static class BatchManagerFixture
             .GetValue(config, new object[] { "Client rendering", key });
         var merge = Entry("Building render mode");
         var benchmark = Entry("Building render benchmark");
-        Check(((Array)Call(config, "GetConfigEntries")).Length == 2 && !BoolValue(merge) && !BoolValue(benchmark),
-            "fresh rendering configuration offers exactly two unchecked booleans");
+        Check(((Array)Call(config, "GetConfigEntries")).Length == 2 && BoolValue(merge) && !BoolValue(benchmark)
+            && Effective(driver, "WantsMerge"), "fresh configuration enables building merging and leaves the benchmark off");
         Check(!registry.Keys.Cast<string>().Any(k => k.StartsWith("blasted_", StringComparison.OrdinalIgnoreCase)),
             "configuring building rendering leaves the console command registry free of Blasted commands");
+
+        SetBool(merge, false);
+        config = Activator.CreateInstance(configType, new object[] { path, true });
+        Call(driver, "Configure", config);
+        merge = Entry("Building render mode");
+        benchmark = Entry("Building render benchmark");
+        Check(!BoolValue(merge) && !Effective(driver, "WantsMerge"), "a saved choice to disable merging survives a reload");
 
         SetBool(benchmark, true);
         Call(driver, "LateUpdate");

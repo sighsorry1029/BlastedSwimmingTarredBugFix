@@ -1,8 +1,8 @@
 {
   "name": "Blasted_Swimming_Tarred_Bug_Fix",
-  "version_number": "1.2.6",
+  "version_number": "1.3.0",
   "website_url": "https://discord.gg/jkcJCq2sK5",
-  "description": "Runtime fixes and optimizations for vanilla Valheim, including stuck swimming and tarred states, ZNetScene cleanup, terrain, audio and UI.",
+  "description": "Clears stuck swimming and tarred states and prevents ZNetScene cleanup errors from stale objects. Improves world loading and terrain updates, fixes UI issues, reduces physics overhead, and merges compatible meshes when rendering buildings and ruins.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2360"
   ]
