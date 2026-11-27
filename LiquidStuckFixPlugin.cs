@@ -75,41 +75,38 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     {
         Log = Logger;
         BindConfiguration();
-        InstallLiquidAndSceneModules();
-        Harmony runtimeHarmony = new(RuntimeHarmonyId);
-        _runtimeHarmony = runtimeHarmony;
-        TryInitializeModule("Runtime optimizations", () => RuntimeOptimizations.Install(runtimeHarmony));
-        Harmony equipmentHarmony = new(EquipmentModifierHarmonyId);
-        _equipmentModifierHarmony = equipmentHarmony;
-        TryInitializeModule("Equipment modifier reads", () => EquipmentModifierOptimization.Install(equipmentHarmony));
-        Harmony objectGuardsHarmony = new(RuntimeObjectGuardsHarmonyId);
-        _runtimeObjectGuardsHarmony = objectGuardsHarmony;
-        TryInitializeModule("Runtime object guards", () => RuntimeObjectGuards.Install(objectGuardsHarmony));
-        Harmony heightmapCapacityHarmony = new(HeightmapCapacityHarmonyId);
-        _heightmapCapacityHarmony = heightmapCapacityHarmony;
-        TryInitializeModule("Heightmap initialization capacity", () => HeightmapInitializeCapacity.Install(heightmapCapacityHarmony));
-        Harmony pieceSnowMaterialHarmony = new(PieceSnowMaterialHarmonyId);
-        _pieceSnowMaterialHarmony = pieceSnowMaterialHarmony;
-        TryInitializeModule("Unchanged building snow material", () => PieceSnowMaterialOptimization.Install(pieceSnowMaterialHarmony));
-        Harmony supportHarmony = new(SupportLookupHarmonyId);
-        _supportLookupHarmony = supportHarmony;
-        TryInitializeModule("Support lookup", () => SupportLookupOptimizations.Install(supportHarmony));
-        Harmony heightmapHarmony = new(HeightmapRebuildHarmonyId);
-        _heightmapRebuildHarmony = heightmapHarmony;
-        TryInitializeModule("Heightmap rebuild lookup", () => HeightmapRebuildLookup.Install(heightmapHarmony));
-        Harmony ttlLookupHarmony = new(TtlInstanceLookupHarmonyId);
-        _ttlInstanceLookupHarmony = ttlLookupHarmony;
-        TryInitializeModule("Scoped zone instance lookup", () => TtlInstanceLookup.Install(ttlLookupHarmony));
-        Harmony snowHarmony = new(SnowRebuildHarmonyId);
-        _snowRebuildHarmony = snowHarmony;
-        TryInitializeModule("Unchanged snow rebuild", () => SnowRebuildOptimization.Install(snowHarmony));
-        Harmony terrainCompilerHarmony = new(TerrainCompilerCleanupHarmonyId);
-        _terrainCompilerCleanupHarmony = terrainCompilerHarmony;
-        TryInitializeModule("Terrain compiler duplicate cleanup", () => TerrainCompilerCleanup.Install(terrainCompilerHarmony));
-        InstallCompatibilityModules();
-        Harmony bugRepellentHarmony = new(BugRepellentHarmonyId);
-        _bugRepellentHarmony = bugRepellentHarmony;
-        TryInitializeModule("Bug repellent synchronization", () => BugRepellentSync.TryInstall(bugRepellentHarmony));
+        InstallModule(ref _liquidHarmony, LiquidHarmonyId, "Liquid state",
+            harmony => LiquidStateModule.TryInstall(harmony));
+        InstallModule(ref _liquidVolumeHarmony, LiquidVolumeHarmonyId, "LiquidVolume lifetime compatibility",
+            LiquidVolumeLifetimeInstaller.TryInstall);
+        InstallModule(ref _sceneCleanupHarmony, SceneCleanupHarmonyId, "Integrated scene cleanup",
+            SceneCleanupInstaller.TryInstall);
+        InstallModule(ref _runtimeHarmony, RuntimeHarmonyId, "Runtime optimizations",
+            RuntimeOptimizations.Install);
+        InstallModule(ref _equipmentModifierHarmony, EquipmentModifierHarmonyId, "Equipment modifier reads",
+            EquipmentModifierOptimization.Install);
+        InstallModule(ref _runtimeObjectGuardsHarmony, RuntimeObjectGuardsHarmonyId, "Runtime object guards",
+            RuntimeObjectGuards.Install);
+        InstallModule(ref _heightmapCapacityHarmony, HeightmapCapacityHarmonyId, "Heightmap initialization capacity",
+            HeightmapInitializeCapacity.Install);
+        InstallModule(ref _pieceSnowMaterialHarmony, PieceSnowMaterialHarmonyId, "Unchanged building snow material",
+            PieceSnowMaterialOptimization.Install);
+        InstallModule(ref _supportLookupHarmony, SupportLookupHarmonyId, "Support lookup",
+            SupportLookupOptimizations.Install);
+        InstallModule(ref _heightmapRebuildHarmony, HeightmapRebuildHarmonyId, "Heightmap rebuild lookup",
+            HeightmapRebuildLookup.Install);
+        InstallModule(ref _ttlInstanceLookupHarmony, TtlInstanceLookupHarmonyId, "Scoped zone instance lookup",
+            TtlInstanceLookup.Install);
+        InstallModule(ref _snowRebuildHarmony, SnowRebuildHarmonyId, "Unchanged snow rebuild",
+            SnowRebuildOptimization.Install);
+        InstallModule(ref _terrainCompilerCleanupHarmony, TerrainCompilerCleanupHarmonyId, "Terrain compiler duplicate cleanup",
+            TerrainCompilerCleanup.Install);
+        InstallModule(ref _characterLifecycleHarmony, CharacterLifecycleHarmonyId, "Character lifecycle compatibility",
+            CharacterLifecycleCompatibility.TryInstall);
+        InstallModule(ref _sessionPlayerListFontHarmony, SessionPlayerListFontHarmonyId, "F2 player-list font compatibility",
+            harmony => SessionPlayerListFontFix.TryInstall(harmony));
+        InstallModule(ref _bugRepellentHarmony, BugRepellentHarmonyId, "Bug repellent synchronization",
+            harmony => BugRepellentSync.TryInstall(harmony));
 
         Log.LogInfo($"{ModName} {ModVersion} loaded");
     }
@@ -118,9 +115,8 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     {
         // All BepInEx plugins have been discovered before checking whether the
         // standalone crafting sound fix already owns this responsibility.
-        Harmony craftingTabSoundHarmony = new(CraftingTabSoundHarmonyId);
-        _craftingTabSoundHarmony = craftingTabSoundHarmony;
-        TryInitializeModule("Crafting tab sound", () => CraftingTabSound.TryInstall(craftingTabSoundHarmony));
+        InstallModule(ref _craftingTabSoundHarmony, CraftingTabSoundHarmonyId, "Crafting tab sound",
+            harmony => CraftingTabSound.TryInstall(harmony));
         TryInitializeModule("Building render modes", () =>
         {
             if (UnityEngine.Application.isBatchMode || UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) return;
@@ -187,38 +183,12 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
         return entry;
     }
 
-    private void InstallLiquidAndSceneModules()
+    private static void InstallModule(ref Harmony? owner, string harmonyId, string capability, Action<Harmony> install)
     {
-        Harmony liquidHarmony = new(LiquidHarmonyId);
-        _liquidHarmony = liquidHarmony;
-        TryInitializeModule("Liquid state", () => _ = LiquidStateModule.TryInstall(liquidHarmony));
-
-        Harmony liquidVolumeHarmony = new(LiquidVolumeHarmonyId);
-        _liquidVolumeHarmony = liquidVolumeHarmony;
-        TryInitializeModule(
-            "LiquidVolume lifetime compatibility",
-            () => LiquidVolumeLifetimeInstaller.TryInstall(liquidVolumeHarmony));
-
-        Harmony sceneCleanupHarmony = new(SceneCleanupHarmonyId);
-        _sceneCleanupHarmony = sceneCleanupHarmony;
-        TryInitializeModule(
-            "Integrated scene cleanup",
-            () => SceneCleanupInstaller.TryInstall(sceneCleanupHarmony));
-    }
-
-    private void InstallCompatibilityModules()
-    {
-        Harmony characterLifecycleHarmony = new(CharacterLifecycleHarmonyId);
-        _characterLifecycleHarmony = characterLifecycleHarmony;
-        TryInitializeModule(
-            "Character lifecycle compatibility",
-            () => CharacterLifecycleCompatibility.TryInstall(characterLifecycleHarmony));
-
-        Harmony sessionPlayerListFontHarmony = new(SessionPlayerListFontHarmonyId);
-        _sessionPlayerListFontHarmony = sessionPlayerListFontHarmony;
-        TryInitializeModule(
-            "F2 player-list font compatibility",
-            () => SessionPlayerListFontFix.TryInstall(sessionPlayerListFontHarmony));
+        var harmony = new Harmony(harmonyId);
+        // A partially installed module still needs its own hooks removed during shutdown.
+        owner = harmony;
+        TryInitializeModule(capability, () => install(harmony));
     }
 
     private static void TryInitializeModule(string capability, Action install)
