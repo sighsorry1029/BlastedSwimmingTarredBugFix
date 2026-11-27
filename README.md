@@ -2,6 +2,10 @@
 
 Blasted clears stuck swimming and tarred effects after you leave water or a tar pit, including when you teleport out. It also merges compatible meshes on nearby buildings and ruins.
 
+![Side-by-side views of a Viking overlooking a dense field of wooden structures](https://i.ibb.co/TB3r6sSw/blastedmeshfpsincrease.png)
+
+*In this densely built area, the FPS counter rose from 48 to 104 with building mesh merging enabled.*
+
 ![A Viking suspended above rocky ground in a forest](https://i.ibb.co/V0SWV6Cv/blasted.gif)
 
 *The swimming bug can follow your character onto dry land.*
