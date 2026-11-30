@@ -1,6 +1,6 @@
 {
   "name": "Blasted_Swimming_Tarred_Bug_Fix",
-  "version_number": "1.3.1",
+  "version_number": "1.3.2",
   "website_url": "https://discord.gg/jkcJCq2sK5",
   "description": "Clears stuck swimming and tarred states and prevents ZNetScene cleanup errors from stale objects. Improves world loading and terrain updates, fixes UI issues, reduces physics overhead, and merges compatible meshes when rendering buildings and ruins.",
   "dependencies": [

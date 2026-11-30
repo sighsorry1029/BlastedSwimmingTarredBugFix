@@ -16,6 +16,10 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     internal const int MinimumSlots = 8;
     private const int MaxVertices = 65535;
     private const int MergeChecksPerFrame = 256;
+    internal const int WakeSlotsPerFrame = 256;
+    private const float LargeSceneSweepSeconds = 0.25f;
+    private const int NativeSourceAuditStride = 4;
+    private const int CloseSourceAuditStride = 32;
     private const int LodChecksPerFrame = 8;
     private static readonly string[] OtherOwners = { "kg.BatchRenderer", "com.Fire.FiresEasyBakeMeshes", "MidnightsFX.ValheimCommunityPatch",
         "com.chase.valheimenhancededition", "com.chase.perfmod", "com.pup.instancecombiner.safe", "valheim.buildpieceprofiler", "ru.ivest.farlands" };
@@ -33,6 +37,8 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         internal IEnumerator<bool>? Rebuild;
         internal long BuildTicks;
         internal bool StaleCandidate, Retried;
+        internal float NextNativeAudit;
+        internal int DrawingGroups, SourceCount, LodCount, NativeSourceOffset, NativeLodOffset;
         private int _recoveryOffset;
 
         internal bool HasRecovered(float now, ref MaterialPropertyBlock? scratch, List<Material> materials)
@@ -75,17 +81,26 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     private static BuildingBatchRenderer? _listener;
     private readonly Queue<WearNTear> _pending = new();
     private readonly Dictionary<Vector3Int, Cell> _cells = new();
-    private readonly Dictionary<WearNTear, Cell> _membership = new();
+    private readonly Dictionary<WearNTear, (Cell Cell, GameObject? Body)> _membership = new();
     private readonly Dictionary<Renderer, (Cell Cell, BuildingRenderGroup Group, int Slot)> _mergedOwners = new();
-    private readonly List<BuildingRenderGroup> _cameraGroups = new();
+    private readonly List<(Cell Cell, BuildingRenderGroup Group)> _cameraGroups = new();
     private readonly Stack<Camera> _renderingCameras = new();
+    private int _dryOnlyGroups;
+    private Camera? _restingCamera;
+    private Vector3 _restingCameraPosition;
+    private float _restingCameraFactor;
+    private Matrix4x4 _restingCullingMatrix;
+    private bool _allCameraGroupsResting;
+    private readonly Plane[] _cameraPlanes = new Plane[6];
     private int _cameraLayers, _cameraFrame;
+    private int _wakeFrame = -1, _wakeBudget;
     private readonly List<Vector3Int> _empty = new();
     private readonly BuildingRenderSelection _selection = new();
     private MaterialPropertyBlock? _overrideScratch;
     private readonly List<Material> _sharedMaterials = new(1);
     private readonly Dictionary<Material, bool> _frameColorChecks = new();
     private int _drawn, _nativeBatches, _checkedSlots, _auditOffset, _lodAuditOffset;
+    private int _nativeAuditPhase;
     private double _lastWorkMs, _lastValidationMs;
     private long _meshEventTicks;
     private double _lastMeshEventMs;
@@ -247,7 +262,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
             .postfixes.Single(p => p.owner == hooks.Id && p.PatchMethod == weather.method);
         hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "UpdateWear", new[] { typeof(float) }), postfix: weather);
         hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "SetHealthVisual", new[] { typeof(float), typeof(bool) }),
-            prefix: new HarmonyMethod(owner, nameof(HealthStarting)), postfix: new HarmonyMethod(owner, nameof(HealthFinished)));
+            postfix: new HarmonyMethod(owner, nameof(HealthFinished)));
         hooks.Patch(AccessTools.DeclaredMethod(typeof(WearNTear), "RPC_CreateFragments", new[] { typeof(long) }),
             prefix: new HarmonyMethod(owner, nameof(BeforeFragments)));
         BuildingFragmentVisibility.Install(hooks);
@@ -260,21 +275,21 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
             postfix: new HarmonyMethod(owner, nameof(MaterialApplied)));
     }
 
-    private static void HealthStarting(WearNTear __instance, out (bool Tracked, GameObject? Body) __state)
+    private static void HealthFinished(WearNTear __instance)
     {
         var listener = _listener;
-        __state = default;
         if (listener is null) return;
         long start = listener.StartEventTimer();
-        if (listener._membership.ContainsKey(__instance))
-            __state = (true, BuildingRenderSelection.ActiveBody(__instance));
+        if (listener._membership.TryGetValue(__instance, out var tracked))
+        {
+            var body = BuildingRenderSelection.ActiveBody(__instance);
+            if (!ReferenceEquals(body, tracked.Body))
+            {
+                listener._membership[__instance] = (tracked.Cell, body);
+                listener.InvalidatePiece(tracked.Cell, __instance);
+            }
+        }
         listener.FinishEventTimer(start);
-    }
-
-    private static void HealthFinished(WearNTear __instance, (bool Tracked, GameObject? Body) __state)
-    {
-        if (__state.Tracked && BuildingRenderSelection.ActiveBody(__instance) != __state.Body)
-            _listener?.InvalidatePiece(__instance);
     }
 
     private static void BeforeFragments(WearNTear __instance) => _listener?.InvalidatePiece(__instance);
@@ -283,8 +298,9 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     private static void WeatherUpdated(WearNTear __instance)
     {
         var listener = _listener;
-        if (listener is null || !listener._membership.TryGetValue(__instance, out var cell) ||
-            !cell.ByPiece.TryGetValue(__instance, out var groups)) return;
+        if (listener is null || listener._dryOnlyGroups == 0 || !listener._membership.TryGetValue(__instance, out var tracked) ||
+            !tracked.Cell.ByPiece.TryGetValue(__instance, out var groups)) return;
+        var cell = tracked.Cell;
         long start = listener.StartEventTimer();
         bool removed = false;
         for (int i = groups.Count - 1; i >= 0; i--)
@@ -302,7 +318,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     private void InvalidatePiece(WearNTear wear)
     {
         long start = StartEventTimer();
-        if (_membership.TryGetValue(wear, out var cell)) InvalidatePiece(cell, wear);
+        if (_membership.TryGetValue(wear, out var tracked)) InvalidatePiece(tracked.Cell, wear);
         FinishEventTimer(start);
     }
 
@@ -328,9 +344,14 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         if (start != 0) _meshEventTicks += Stopwatch.GetTimestamp() - start;
     }
 
-    private void ReleaseGroup(BuildingRenderGroup group)
+    private void ReleaseGroup(Cell cell, BuildingRenderGroup group)
     {
-        if (group.NeedsCameraRange && _cameraGroups.Remove(group) && _cameraGroups.Count == 0)
+        _restingCamera = null;
+        if (group.RequiresDryIntact) _dryOnlyGroups--;
+        if (group.DrawingProxy) cell.DrawingGroups--;
+        cell.SourceCount -= group.SourceCount;
+        cell.LodCount -= group.OriginalLodCount;
+        if (group.NeedsCameraRange && _cameraGroups.Remove((cell, group)) && _cameraGroups.Count == 0)
         {
             Camera.onPreCull -= BeforeCameraCull;
             Camera.onPostRender -= AfterCameraRender;
@@ -370,28 +391,58 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     {
         var position = Vector3.zero;
         float factor = 0f;
+        Matrix4x4 cullingMatrix = default;
+        bool planesReady = false;
         if (camera.cameraType == CameraType.Game && !camera.stereoEnabled && !camera.orthographic &&
             QualitySettings.maximumLODLevel == 0 && camera.TryGetCullingParameters(out var culling))
         {
             var lod = culling.lodParameters;
             position = lod.cameraPosition;
             if (!lod.isOrthographic && lod.fieldOfView > 0f && lod.fieldOfView < 180f)
-                factor = 0.8f * QualitySettings.lodBias / (2f * Mathf.Tan(lod.fieldOfView * Mathf.Deg2Rad * 0.5f));
+            {
+                factor = QualitySettings.lodBias / (2f * Mathf.Tan(lod.fieldOfView * Mathf.Deg2Rad * 0.5f));
+                cullingMatrix = culling.cullingMatrix;
+            }
         }
-        foreach (var group in _cameraGroups) group.ApplyCameraRange(position, factor);
+        bool outerCamera = _renderingCameras.Count == 1;
+        bool sameView = outerCamera && ReferenceEquals(camera, _restingCamera) && factor == _restingCameraFactor &&
+            position.Equals(_restingCameraPosition) && cullingMatrix.Equals(_restingCullingMatrix);
+        if (sameView && _allCameraGroupsResting) return;
+        _restingCamera = null;
+        bool allResting = outerCamera;
+        if (_wakeFrame != Time.frameCount)
+        {
+            _wakeFrame = Time.frameCount;
+            _wakeBudget = _mergedOwners.Count > MergeChecksPerFrame * 4 ? WakeSlotsPerFrame : -1;
+        }
+        foreach (var (cell, group) in _cameraGroups)
+        {
+            bool wasDrawing = group.DrawingProxy;
+            try { group.ApplyCameraRange(camera, position, factor, outerCamera, sameView, ref _wakeBudget, cullingMatrix, _cameraPlanes, ref planesReady); }
+            finally { if (wasDrawing != group.DrawingProxy) cell.DrawingGroups += wasDrawing ? -1 : 1; }
+            allResting &= group.StableForView;
+        }
+        if (outerCamera)
+        {
+            _restingCamera = camera;
+            _restingCameraFactor = factor;
+            _restingCameraPosition = position;
+            _restingCullingMatrix = cullingMatrix;
+            _allCameraGroupsResting = allResting;
+        }
     }
 
     private void Restore(Cell cell)
     {
         CancelBuild(cell);
-        foreach (var group in cell.Groups) ReleaseGroup(group);
+        foreach (var group in cell.Groups) ReleaseGroup(cell, group);
         cell.Groups.Clear();
         cell.ByPiece.Clear();
     }
 
     private void RemoveGroup(Cell cell, BuildingRenderGroup group)
     {
-        if (cell.Groups.Remove(group)) ReleaseGroup(group);
+        if (cell.Groups.Remove(group)) ReleaseGroup(cell, group);
     }
 
     private void InvalidatePiece(Cell cell, WearNTear piece)
@@ -431,7 +482,8 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
 
     private void Forget(WearNTear wear)
     {
-        if (!_membership.TryGetValue(wear, out var cell)) return;
+        if (!_membership.TryGetValue(wear, out var tracked)) return;
+        var cell = tracked.Cell;
         _membership.Remove(wear);
         cell.Pieces.Remove(wear);
         InvalidatePiece(cell, wear);
@@ -443,7 +495,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         var key = CellAt(wear.transform.position);
         if (!_cells.TryGetValue(key, out var cell)) _cells.Add(key, cell = new Cell());
         cell.Pieces.Add(wear);
-        _membership.Add(wear, cell);
+        _membership.Add(wear, (cell, BuildingRenderSelection.ActiveBody(wear)));
         ScheduleRebuild(cell, now);
     }
 
@@ -479,45 +531,80 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
 
         // Walk one contiguous section of the stable groups per frame. The final slice may be short.
         int slotBase = 0, lodBase = 0;
+        // At high frame rates, a large world can spend more CPU auditing unchanged sources
+        // than it saves in draw submission. Aim for one sweep per quarter second, retaining
+        // the existing per-frame ceiling and immediate invalidation hooks.
+        int sourceBudget = _mergedOwners.Count <= MergeChecksPerFrame * 4 ? MergeChecksPerFrame :
+            Mathf.Clamp(Mathf.CeilToInt(_mergedOwners.Count * Mathf.Min(Time.unscaledDeltaTime, 1f) / LargeSceneSweepSeconds),
+                32, MergeChecksPerFrame);
         _frameColorChecks.Clear();
         long validationTicks = 0;
         bool timing = IsBenchmarking;
         foreach (var cell in _cells.Values)
         {
+            // Native cells have independent cursors: a busy neighbouring cell cannot
+            // starve them. Activation always validates every source before hiding it.
+            bool resting = cell.DrawingGroups == 0;
+            int sourceStart = _auditOffset, lodStart = _lodAuditOffset;
+            if (resting)
+            {
+                if (now < cell.NextNativeAudit)
+                {
+                    slotBase += cell.SourceCount;
+                    lodBase += cell.LodCount;
+                    continue;
+                }
+                cell.NextNativeAudit = now + 0.05f;
+                sourceStart = slotBase + cell.NativeSourceOffset;
+                lodStart = lodBase + cell.NativeLodOffset;
+                cell.NativeSourceOffset = cell.NativeSourceOffset + 8 < cell.SourceCount ? cell.NativeSourceOffset + 8 : 0;
+                cell.NativeLodOffset = cell.NativeLodOffset + 1 < cell.LodCount ? cell.NativeLodOffset + 1 : 0;
+            }
             for (int i = cell.Groups.Count - 1; i >= 0; i--)
             {
                 var group = cell.Groups[i];
                 long phaseStart = timing ? Stopwatch.GetTimestamp() : 0;
-                int first = Math.Max(0, _auditOffset - slotBase);
-                int end = Math.Min(group.SourceCount, _auditOffset + MergeChecksPerFrame - slotBase);
-                slotBase += group.SourceCount;
+                int first = Math.Max(0, sourceStart - slotBase);
+                int end = Math.Min(group.SourceCount, sourceStart + (resting ? 8 : sourceBudget) - slotBase);
+                bool drawing = group.DrawingProxy;
+                int nativeStride = group.RestingClose ? CloseSourceAuditStride : NativeSourceAuditStride;
                 bool valid = group.ValidateFrameState(_frameColorChecks);
+                BuildingRenderGroup.AuditSlice slice = default;
                 for (int j = first; valid && j < end; j++)
                 {
+                    // Native sources remain visible. Spread their checks over successive sweeps;
+                    // ApplyCameraRange checks every source before a proxy can take over.
+                    if (!resting && !drawing && (slotBase + j - _nativeAuditPhase) % nativeStride != 0) continue;
                     _checkedSlots++;
-                    valid = group.ValidateSource(j);
+                    valid = group.ValidateSource(j, ref slice);
                 }
-                int lodEnd = Math.Min(group.OriginalLodCount, _lodAuditOffset + LodChecksPerFrame - lodBase);
-                for (int j = Math.Max(0, _lodAuditOffset - lodBase); valid && j < lodEnd; j++)
+                slotBase += group.SourceCount;
+                int lodEnd = Math.Min(group.OriginalLodCount, lodStart + (resting ? 1 : LodChecksPerFrame) - lodBase);
+                for (int j = Math.Max(0, lodStart - lodBase); valid && j < lodEnd; j++)
                     valid = group.ValidateLodLayout(j);
                 lodBase += group.OriginalLodCount;
                 if (timing) validationTicks += Stopwatch.GetTimestamp() - phaseStart;
                 if (!valid)
                 {
-                    ReleaseGroup(group);
+                    ReleaseGroup(cell, group);
                     cell.Groups.RemoveAt(i);
                     ScheduleRebuild(cell, now);
                     settling = true;
                     continue;
                 }
-                if (group.DrawingProxy)
+                if (drawing)
                 {
                     _drawn += group.SourceCount;
                     _nativeBatches += group.ProxyRendererCount;
                 }
             }
         }
-        _auditOffset = _auditOffset + MergeChecksPerFrame < slotBase ? _auditOffset + MergeChecksPerFrame : 0;
+        _auditOffset += sourceBudget;
+        if (_auditOffset >= slotBase)
+        {
+            _auditOffset = 0;
+            _nativeAuditPhase = (_nativeAuditPhase + 1) % CloseSourceAuditStride;
+        }
         _lodAuditOffset = _lodAuditOffset + LodChecksPerFrame < lodBase ? _lodAuditOffset + LodChecksPerFrame : 0;
         _lastValidationMs = validationTicks * 1000d / Stopwatch.Frequency;
         _lastMeshEventMs = _meshEventTicks * 1000d / Stopwatch.Frequency;
@@ -534,8 +621,8 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         }
     }
 
-    internal static Vector3Int CellAt(Vector3 position) => new(Mathf.FloorToInt(position.x / 16f),
-        Mathf.FloorToInt(position.y / 8f), Mathf.FloorToInt(position.z / 16f));
+    internal static Vector3Int CellAt(Vector3 position) => new(Mathf.FloorToInt(position.x / 32f),
+        Mathf.FloorToInt(position.y / 32f), Mathf.FloorToInt(position.z / 32f));
 
     private readonly HashSet<string> _warned = new();
 
@@ -575,7 +662,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
             int last = cell.Groups.Count - 1;
             var group = cell.Groups[last];
             cell.Groups.RemoveAt(last);
-            ReleaseGroup(group);
+            ReleaseGroup(cell, group);
             yield return true;
         }
         cell.ByPiece.Clear();
@@ -587,7 +674,13 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         foreach (var piece in cell.Pieces)
         {
             units.Clear();
-            if (piece) _selection.Collect(piece, units, cell.InactiveRoots, cell.UnavailablePanels, cell.WaitingDry, _scene);
+            if (piece)
+            {
+                // Health callbacks compare with the body used for this build. An external
+                // model change between callbacks cannot leave a stale baseline here.
+                _membership[piece] = (cell, BuildingRenderSelection.ActiveBody(piece));
+                _selection.Collect(piece, units, cell.InactiveRoots, cell.UnavailablePanels, cell.WaitingDry, _scene);
+            }
             foreach (var unit in units)
             {
                 long cost = 0;
@@ -674,7 +767,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
                     // Also roll back partial registration if a source vanished during activation.
                     if (cell.Groups.Remove(group))
                     {
-                        ReleaseGroup(group);
+                        ReleaseGroup(cell, group);
                         foreach (var groups in cell.ByPiece.Values) groups.Remove(group);
                     }
                     cell.StaleCandidate = true;
@@ -691,7 +784,13 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
 
     private void RegisterGroup(Cell cell, BuildingRenderGroup group, List<BuildingRenderSelection.Unit> units)
     {
+        _restingCamera = null;
         cell.Groups.Add(group);
+        if (group.RequiresDryIntact) _dryOnlyGroups++;
+        cell.SourceCount += group.SourceCount;
+        cell.LodCount += group.OriginalLodCount;
+        if (group.DrawingProxy) cell.DrawingGroups++;
+        cell.NextNativeAudit = 0f;
         if (group.NeedsCameraRange)
         {
             if (_cameraGroups.Count == 0)
@@ -699,7 +798,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
                 Camera.onPreCull += BeforeCameraCull;
                 Camera.onPostRender += AfterCameraRender;
             }
-            _cameraGroups.Add(group);
+            _cameraGroups.Add((cell, group));
             for (int i = 0; i < group.SourceCount; i++) _cameraLayers |= 1 << group.Source(i).gameObject.layer;
         }
         for (int i = 0; i < group.SourceCount; i++) _mergedOwners.Add(group.Source(i), (cell, group, i));
@@ -728,7 +827,8 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         _maxCellMs = _maxSliceMs = 0;
         _builtCells = 0;
         _active = false;
-        _drawn = _nativeBatches = _checkedSlots = _auditOffset = _lodAuditOffset = 0;
+        _wakeFrame = -1;
+        _drawn = _nativeBatches = _checkedSlots = _auditOffset = _lodAuditOffset = _nativeAuditPhase = 0;
         _lastWorkMs = _lastValidationMs = _lastMeshEventMs = 0d;
         _meshEventTicks = 0;
         _reported = false;

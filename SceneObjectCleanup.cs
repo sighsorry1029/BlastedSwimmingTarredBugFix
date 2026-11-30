@@ -17,6 +17,7 @@ internal static class ZNetSceneRemoveObjectsPatch
     private static readonly List<SceneObjectLifecycle.Entry> Candidates = new();
     private static ZNetScene? _scene;
     private static bool _running;
+    internal static uint CleanPasses { get; private set; }
 
     internal static bool Prefix(ZNetScene __instance, List<ZDO> currentNearObjects,
         List<ZDO> currentDistantObjects, Dictionary<ZDO, ZNetView> ___m_instances, bool __runOriginal)
@@ -55,6 +56,10 @@ internal static class ZNetSceneRemoveObjectsPatch
                     SceneObjectLifecycle.Warn($"Scene cleanup deferred one failed entry: {ex.Message}");
                 }
             }
+            // Only this guard can certify that every registered view is live, matched its
+            // ZDO and belongs to the current set, with no missing or deferred entries.
+            if (Candidates.Count == 0 && Keep.Count == ___m_instances.Count)
+                unchecked { CleanPasses++; }
             return false;
         }
         catch (Exception ex)

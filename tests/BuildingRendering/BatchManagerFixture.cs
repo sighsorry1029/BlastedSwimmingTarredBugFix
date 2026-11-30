@@ -23,6 +23,7 @@ public static class BatchManagerFixture
     private static void Field(object instance, string name, object value) => instance.GetType().GetField(name, Members).SetValue(instance, value);
     private static object Field(object instance, string name) => instance.GetType().GetField(name, Members).GetValue(instance);
     private static object Call(object instance, string name, params object[] args) => instance.GetType().GetMethod(name, Members).Invoke(instance, args);
+    private static object CellFor(IDictionary membership, object piece) => Field(membership[piece], "Item1");
     private static string core, managed;
     private static uint nextZdoId;
 
@@ -386,13 +387,42 @@ public static class BatchManagerFixture
             camera.Render();
             Check(readableHigh.All(r => !r.forceRenderingOff), "orthographic camera restores native LOD ownership");
             camera.orthographic = false;
+            var owners = (IDictionary)Field(driver, "_mergedOwners");
+            var tail = readableHigh[readableHigh.Count - 1];
+            var position = tail.transform.localPosition;
+            tail.transform.localPosition += Vector3.up * .1f;
+            View(readableHigh);
+            Check(readableHigh.All(r => !r.forceRenderingOff),
+                "the first near camera leaves the whole group native after an offscreen source moves");
+            tail.transform.localPosition = position;
+            View(readableHigh);
+            Check(readableHigh.All(r => !r.forceRenderingOff), "a second camera cannot reacquire a rejected group");
+            void NativeAudit()
+            {
+                // Editor batchmode runs these calls without advancing Unity's clock.
+                foreach (var cellToCheck in ((IDictionary)Field(driver, "_cells")).Values)
+                    Field(cellToCheck, "NextNativeAudit", -1f);
+                Call(driver, "Frame");
+            }
+            NativeAudit();
+            Check(!owners.Contains(tail), "the next source audit releases the rejected group");
+            flush();
+            View(readableHigh);
+            Check(readableHigh.All(r => r.forceRenderingOff), "a fresh batch can acquire the restored sources");
+            View(readableHigh, 25f);
+            tail.transform.localPosition += Vector3.up * .1f;
+            for (int i = 0; i < 64 && owners.Contains(tail); i++) NativeAudit();
+            Check(!owners.Contains(tail) && readableHigh.All(r => !r.forceRenderingOff),
+                "the background sweep finds an offscreen edit even without another camera transition");
+            tail.transform.localPosition = position;
+            flush();
             View(initiallyWetBodies);
             Check(initiallyWetBodies.All(r => r.forceRenderingOff) && initiallyWet.All(p =>
                 !((GameObject)Field(p, "m_wet")).GetComponent<ParticleSystemRenderer>().forceRenderingOff),
                 "pieces initially exposed to rain merge the body and keep native particles");
             View(bodies);
             var changed = pieces[0];
-            var cell = ((IDictionary)Field(driver, "_membership"))[changed];
+            var cell = CellFor((IDictionary)Field(driver, "_membership"), changed);
             changed.gameObject.SetActive(false);
             for (int i = 0; i < 40 && !Restored(); i++) Call(driver, "Frame");
             Check(Restored(), "deactivating a tracked world root releases the old group");
@@ -419,6 +449,11 @@ public static class BatchManagerFixture
 
             var worn = pieces.SelectMany(p => ((GameObject)Field(p, "m_worn")).GetComponentsInChildren<MeshRenderer>(true)).ToArray();
             var broken = pieces.SelectMany(p => ((GameObject)Field(p, "m_broken")).GetComponentsInChildren<MeshRenderer>(true)).ToArray();
+            // A mod can switch the live body before the game's callback begins.
+            ((GameObject)Field(changed, "m_new")).SetActive(false);
+            ((GameObject)Field(changed, "m_worn")).SetActive(true);
+            Call(changed, "SetHealthVisual", .5f, false);
+            Check(Restored(), "a preselected worn model releases the group built for the intact model");
             foreach (var piece in pieces) Call(piece, "SetHealthVisual", .5f, false);
             Check(Restored() && worn.All(r => r.gameObject.activeInHierarchy && !r.forceRenderingOff), "damage restores old geometry immediately");
             flush();
@@ -653,13 +688,24 @@ public static class BatchManagerFixture
         }
         flush();
         Check(accepted.All(r => r.forceRenderingOff), "registered intact long poles own both body meshes at one LOD");
-        var cell = ((IDictionary)Field(driver, "_membership"))[acceptedPiece];
+        var cell = CellFor((IDictionary)Field(driver, "_membership"), acceptedPiece);
         var proxies = ((IEnumerable)Field(cell, "Groups")).Cast<object>()
             .SelectMany(group => ((GameObject)Field(group, "_proxy")).GetComponentsInChildren<MeshRenderer>()).ToArray();
         Check(proxies.Length == 2 && proxies.All(r => r.sharedMaterial == shared),
             "two original pole mesh identities produce two batches sharing the canonical logwall material");
         Check(refused.All(r => !r.forceRenderingOff) && native.All(r => !r.forceRenderingOff),
             "foreign, unregistered, modified or snowy long poles keep all native renderers");
+        var acceptedSnow = ((Renderer)Field(acceptedPiece, "m_snow")).gameObject;
+        var acceptedView = Field(acceptedPiece, "m_nview");
+        var acceptedZdo = Field(acceptedView, "m_zdo");
+        acceptedSnow.SetActive(true);
+        Field(acceptedView, "m_zdo", null);
+        try { Call(acceptedPiece, "UpdateWear", 10f); }
+        finally { Field(acceptedView, "m_zdo", acceptedZdo); }
+        Check(accepted.All(r => !r.forceRenderingOff), "a weather callback immediately releases a dry-only pole group");
+        acceptedSnow.SetActive(false);
+        flush();
+        Check(accepted.All(r => r.forceRenderingOff), "the dry-only group can register again after the snow clears");
         shared.enableInstancing = true;
         flush();
         Check(accepted.All(r => !r.forceRenderingOff), "a small group of clean native-instanced long poles stays on its original meshes");
@@ -671,6 +717,165 @@ public static class BatchManagerFixture
         Check(accepted.All(r => !r.forceRenderingOff), "mutating the canonical material noise outside the verified range releases the pole group");
         flush();
         Check(accepted.All(r => !r.forceRenderingOff), "a mutated canonical material stays native on rebuild");
+    }
+
+    private static void CheckCornerTimbers(Component driver, Component scene, Func<string, int> hash,
+        Func<string, Vector3, Component> addPiece, Func<Transform, string, Vector3, int, MeshRenderer> addPanel, Action flush)
+    {
+        const string id = "wood_roof_icorner_67";
+        var pieces = new List<Component>();
+        var timbers = new List<MeshRenderer>();
+        var native = new List<MeshRenderer>();
+        var thatchLods = new List<LODGroup>();
+        var registry = (IDictionary)Field(scene, "m_namedPrefabs");
+        var origin = new Vector3(16384, 2, 12);
+        var wood = new Material(Shader.Find("Custom/Piece")) { name = "woodwall", enableInstancing = true };
+        var thatch = new Material(wood) { renderQueue = 3000 };
+        Mesh cube = null;
+        void Make(Component wear, bool placed)
+        {
+            var body = ((GameObject)Field(wear, "m_new")).transform;
+            var beams = new GameObject("high").transform;
+            beams.SetParent(body, false);
+            for (int i = 0; i < 8; i++)
+            {
+                var beam = addPanel(beams, i < 6 ? "plank" + i : "crossbeam" + i, Vector3.right * (i * .1f), 0);
+                var filter = beam.GetComponent<MeshFilter>();
+                if (!cube) { cube = UnityEngine.Object.Instantiate(filter.sharedMesh); cube.name = "Cube_Cube_Material"; }
+                filter.sharedMesh = cube;
+                beam.sharedMaterial = wood;
+                if (placed) timbers.Add(beam);
+            }
+            var near = addPanel(body, "default", Vector3.zero, 0);
+            var far = addPanel(body, "lod1", Vector3.zero, 0);
+            near.sharedMaterial = far.sharedMaterial = thatch;
+            var lod = body.gameObject.AddComponent<LODGroup>();
+            lod.SetLODs(new[] { new LOD(.1032f, new Renderer[] { near }), new LOD(.0338f, new Renderer[] { far }) });
+            lod.size = 4.9293f;
+            var snow = addPanel(wear.transform, "snow", Vector3.up, 0);
+            Field(wear, "m_snow", snow);
+            snow.gameObject.SetActive(false);
+            var fragments = new GameObject("destruction");
+            fragments.transform.SetParent(wear.transform, false);
+            fragments.SetActive(false);
+            Field(wear, "m_autoCreateFragments", true);
+            Field(wear, "m_fragmentRoots", new[] { fragments });
+            if (placed) { thatchLods.Add(lod); native.AddRange(new[] { near, far, snow }); }
+        }
+        var template = addPiece(id, origin - Vector3.right * 64);
+        Make(template, false);
+        registry[hash(id)] = template.gameObject;
+        var camera = new GameObject("Corner primary camera").AddComponent<Camera>();
+        var inset = new GameObject("Corner secondary camera").AddComponent<Camera>();
+        camera.enabled = inset.enabled = false;
+        camera.transform.position = origin - Vector3.forward * 3;
+        inset.transform.position = origin + Vector3.right * 24 - Vector3.forward * 3;
+        void Views(bool nearMerged, bool withFar = false)
+        {
+            if (withFar)
+            {
+                camera.transform.position = origin - Vector3.forward * 20;
+                Call(driver, "BeforeCameraCull", camera);
+                Check(timbers.All(r => r.forceRenderingOff), "wide mixed corner controls still merge in their far view");
+                Call(driver, "AfterCameraRender", camera);
+                camera.transform.position = origin - Vector3.forward * 3;
+            }
+            Call(driver, "BeforeCameraCull", camera);
+            Check(timbers.All(r => r.forceRenderingOff == nearMerged), "corner primary close view ownership " + nearMerged);
+            Call(driver, "BeforeCameraCull", inset);
+            Check(timbers.All(r => r.forceRenderingOff == nearMerged), "corner secondary close view ownership " + nearMerged);
+            Call(driver, "AfterCameraRender", inset);
+            Check(timbers.All(r => r.forceRenderingOff == nearMerged), "corner outer view ownership resumes " + nearMerged);
+            Call(driver, "AfterCameraRender", camera);
+        }
+
+        Call(driver, "StartSession");
+        try
+        {
+            // More than 512 independent struts in a single wide, detailed batch.
+            for (int i = 0; i < 65; i++)
+            {
+                var wear = addPiece(id, origin + Vector3.right * (i * .4f));
+                Make(wear, true);
+                pieces.Add(wear);
+                Call(wear, "Start");
+            }
+            Check(timbers.All(r => !r.forceRenderingOff), "corner sources start visible before ownership transfer");
+            flush();
+            camera.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+            Call(driver, "BeforeCameraCull", camera);
+            Check(timbers.All(r => !r.forceRenderingOff), "an unseen corner group keeps its original renderers");
+            Call(driver, "AfterCameraRender", camera);
+            camera.transform.rotation = Quaternion.identity;
+            Views(true);
+            var wear0 = pieces[0];
+            var cell = CellFor((IDictionary)Field(driver, "_membership"), wear0);
+            var group = ((IList)Field(cell, "Groups")).Cast<object>().Single();
+            var meshes = ((GameObject)Field(group, "_proxy")).GetComponentsInChildren<MeshRenderer>();
+            Check(meshes.Length == 2 && meshes.All(r => r.bounds.size.x < 18f),
+                "one ownership group gives Unity two compact timber meshes to cull");
+            var damaged = (GameObject)Field(wear0, "m_worn");
+            Call(wear0, "SetHealthVisual", .5f, false);
+            Check(damaged.activeSelf && timbers.All(r => !r.forceRenderingOff), "corner damage releases original wood before worn rendering");
+            Call(wear0, "SetHealthVisual", 1f, false);
+            flush();
+            Views(true);
+            var fragment = ((GameObject[])Field(wear0, "m_fragmentRoots"))[0];
+            Call(wear0, "RPC_CreateFragments", 0L);
+            Check(fragment.activeSelf && timbers.All(r => !r.forceRenderingOff), "the native corner fragment root activates with original wood released");
+            flush();
+            Views(true);
+
+            // A weather callback can arrive between two camera renders, with no change of health stage.
+            var snow = (Renderer)Field(wear0, "m_snow");
+            var view = Field(wear0, "m_nview");
+            var zdo = Field(view, "m_zdo");
+            snow.gameObject.SetActive(true);
+            Field(view, "m_zdo", null);
+            try { Call(wear0, "UpdateWear", 10f); }
+            finally { Field(view, "m_zdo", zdo); }
+            Check(snow.gameObject.activeSelf && !snow.forceRenderingOff && timbers.All(r => !r.forceRenderingOff),
+                "snow on one corner releases the dry group immediately and preserves the original snow overlay");
+            flush();
+            Views(false, true);
+            Check(float.IsPositiveInfinity((float)Field(cell, "Due")), "snowy corner control settled with no rebuild queued");
+            snow.gameObject.SetActive(false);
+            // Advance just the once-per-second observation. Only Frame may schedule this rebuild.
+            Field(cell, "NextRecoveryCheck", -1f);
+            for (int i = 0; i < 150 && !timbers[0].forceRenderingOff; i++) Call(driver, "Frame");
+            Views(true);
+
+            // A single noncanonical but still mergeable mesh must keep the entire mixed group on its normal near policy.
+            var filter = timbers[0].GetComponent<MeshFilter>();
+            filter.sharedMesh = UnityEngine.Object.Instantiate(cube);
+            flush();
+            Views(false, true);
+            filter.sharedMesh = cube;
+            flush();
+            Views(true);
+            var block = new MaterialPropertyBlock();
+            block.SetFloat("_ExternalFixtureProperty", .5f);
+            timbers[0].SetPropertyBlock(block, 0);
+            for (int i = 0; i < 4 && timbers[0].forceRenderingOff; i++) Call(driver, "Frame");
+            Check(timbers.All(r => !r.forceRenderingOff) && timbers[0].HasPropertyBlock(),
+                "indexed property change releases merged corner timbers and preserves the foreign block");
+            flush();
+            Views(false);
+            timbers[0].SetPropertyBlock(null, 0);
+            flush();
+            Views(true);
+            Check(native.All(r => !r.forceRenderingOff) && thatchLods.Select((lod, i) => lod.enabled &&
+                lod.GetLODs()[0].renderers.Single() == native[i * 3] && lod.GetLODs()[1].renderers.Single() == native[i * 3 + 1]).All(x => x),
+                "thatch LOD ownership, native slots and all snow renderer flags survive rebuilding the corner timbers");
+        }
+        finally
+        {
+            Call(driver, "StopSession");
+            UnityEngine.Object.DestroyImmediate(camera.gameObject);
+            UnityEngine.Object.DestroyImmediate(inset.gameObject);
+        }
+        Check(timbers.All(r => !r.forceRenderingOff) && native.All(r => !r.forceRenderingOff) &&
+            ((IDictionary)Field(driver, "_mergedOwners")).Count == 0, "turning off corner merging restores every original and releases ownership");
     }
 
     private static List<MeshRenderer> CheckVertexBudget(Component driver,
@@ -702,7 +907,7 @@ public static class BatchManagerFixture
             Call(piece, "Start");
         }
         flush();
-        var cell = ((IDictionary)Field(driver, "_membership"))[firstPiece];
+        var cell = CellFor((IDictionary)Field(driver, "_membership"), firstPiece);
         var groups = ((IEnumerable)Field(cell, "Groups")).Cast<object>()
             .Select(g => ((GameObject)Field(g, "_proxy")).GetComponentsInChildren<MeshFilter>()).ToArray();
         Check(dense.All(r => r.forceRenderingOff) && groups.Length == 2 &&
@@ -724,6 +929,68 @@ public static class BatchManagerFixture
         }
         flush();
         Check(sparse.All(r => !r.forceRenderingOff), "two over-budget units cannot admit a six-panel cohort");
+
+        var panelMesh = new Mesh { vertices = points.Take(1800).ToArray(), triangles = Enumerable.Range(0, 1800).ToArray() };
+        var wide = new List<MeshRenderer>();
+        for (int i = 0; i < 8; i++)
+        {
+            var piece = addPiece("fixture_spread_panels", new Vector3(12288 + i * 3, 0, 0));
+            var panel = addPanel(((GameObject)Field(piece, "m_new")).transform, "panel", Vector3.zero, 0);
+            panel.GetComponent<MeshFilter>().sharedMesh = panelMesh;
+            wide.Add(panel);
+            Call(piece, "Start");
+        }
+        flush();
+        var camera = new GameObject("Wide batch view").AddComponent<Camera>();
+        var inset = new GameObject("Nested close view").AddComponent<Camera>();
+        camera.enabled = inset.enabled = false;
+        try
+        {
+            void Cull(float distance, bool merged, bool nested = false)
+            {
+                camera.transform.position = wide[0].transform.position - Vector3.forward * distance;
+                Call(driver, "BeforeCameraCull", camera);
+                Check(wide.All(r => r.forceRenderingOff == merged), "wide batch ownership at " + distance);
+                if (nested)
+                {
+                    inset.transform.position = wide[0].transform.position;
+                    Call(driver, "BeforeCameraCull", inset);
+                    Check(wide.All(r => !r.forceRenderingOff), "nested close camera uses originals");
+                    Call(driver, "AfterCameraRender", inset);
+                    Check(wide.All(r => r.forceRenderingOff == merged), "outer camera resumes its own hysteresis state");
+                }
+                Call(driver, "AfterCameraRender", camera);
+            }
+            Cull(12f, true);
+            Cull(9f, true, true);
+            Cull(7f, false);
+            Cull(9f, false);
+            Cull(5f, false);
+            Cull(6f, false);
+            Cull(11f, true); // Leave the cached native range without waiting for another frame.
+            Cull(7f, false);
+            Field(driver, "_wakeFrame", Time.frameCount);
+            Field(driver, "_wakeBudget", -1);
+            camera.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+            Cull(12f, false); // Outside the view, the original renderers remain available for shadows.
+            camera.transform.rotation = Quaternion.identity;
+            Cull(12f, true);
+            Cull(7f, false);
+            Field(driver, "_wakeBudget", 0);
+            Cull(12f, false);
+            Field(driver, "_wakeFrame", -1);
+            Cull(12f, true);
+            Cull(7f, false);
+            // A shared mesh can be edited in place between cameras in the same Unity frame.
+            // The reactivation must inspect its current slot count before hiding any source.
+            panelMesh.subMeshCount = 2;
+            Cull(12f, false);
+        }
+        finally
+        {
+            UnityEngine.Object.DestroyImmediate(camera.gameObject);
+            UnityEngine.Object.DestroyImmediate(inset.gameObject);
+        }
         return dense;
     }
 
@@ -751,6 +1018,10 @@ public static class BatchManagerFixture
         var root = new GameObject("Native manager test");
         var scene = root.AddComponent(G("ZNetScene"));
         var driver = root.AddComponent(M("BuildingBatchRenderer"));
+        var cellAt = driver.GetType().GetMethod("CellAt", Members);
+        Vector3Int Cell(Vector3 position) => (Vector3Int)cellAt.Invoke(null, new object[] { position });
+        Check(Cell(new Vector3(31.99f, -0.01f, 32f)) == new Vector3Int(0, -1, 1) &&
+            Cell(new Vector3(-32.01f, 32f, -32f)) == new Vector3Int(-2, 1, -1), "32m cells floor each world axis across zero");
         var materialManager = root.AddComponent(G("MaterialMan"));
         G("MaterialMan").GetField("s_instance", Members).SetValue(null, materialManager);
         Field(materialManager, "m_propertyBlock", new MaterialPropertyBlock());
@@ -851,7 +1122,7 @@ public static class BatchManagerFixture
         // Advance only the cell rebuild/recovery deadlines to avoid waiting on the Editor clock.
         var cells = (IDictionary)Field(driver, "_cells");
         var membership = (IDictionary)Field(driver, "_membership");
-        void ExpireRebuild(int piece) { Field(membership[pieces[piece]], "Due", -1f); Call(driver, "Frame"); }
+        void ExpireRebuild(int piece) { Field(CellFor(membership, pieces[piece]), "Due", -1f); Call(driver, "Frame"); }
         void WaitFor(int piece, bool hidden)
         {
             for (int i = 0; i < 20 && panels[piece].Any(r => r.forceRenderingOff != hidden); i++) Call(driver, "Frame");
@@ -903,10 +1174,10 @@ public static class BatchManagerFixture
         panels[0][7].GetPropertyBlock(block, 0);
         Check(!block.isEmpty, "external per-material override remains untouched");
         panels[0][7].SetPropertyBlock(null, 0);
-        Field(membership[pieces[0]], "NextRecoveryCheck", -1f);
+        Field(CellFor(membership, pieces[0]), "NextRecoveryCheck", -1f);
         WaitFor(0, true);
 
-        CheckNativeProperties(materialManager, panels[0], membership[pieces[0]], () => ExpireRebuild(0), hidden => WaitFor(0, hidden));
+        CheckNativeProperties(materialManager, panels[0], CellFor(membership, pieces[0]), () => ExpireRebuild(0), hidden => WaitFor(0, hidden));
 
         Call(pieces[1], "SetHealthVisual", 1f, false);
         Check(panels[1].All(r => r.forceRenderingOff), "unchanged health visual preserves persistent batch");
@@ -982,8 +1253,8 @@ public static class BatchManagerFixture
             "both the manager and the survey reject a valid ZDO without the scene instance");
         Check(!membership.Contains(nested) && report.Any(line => line.Contains("nested network object")),
             "a registered child is not merged across an ancestor network view");
-        var sharedCell = membership[extra[0]];
-        Check(extra.All(wear => ReferenceEquals(membership[wear], sharedCell)) && cohorts.All(group => group.All(r => r.forceRenderingOff)),
+        var sharedCell = CellFor(membership, extra[0]);
+        Check(extra.All(wear => ReferenceEquals(CellFor(membership, wear), sharedCell)) && cohorts.All(group => group.All(r => r.forceRenderingOff)),
             "world structures merge in the same cell with a creator, a zero creator, or no Piece");
         var generated = ((IEnumerable)Field(sharedCell, "Groups")).Cast<object>()
             .SelectMany(group => ((GameObject)Field(group, "_proxy")).GetComponentsInChildren<MeshRenderer>())
@@ -1000,11 +1271,13 @@ public static class BatchManagerFixture
         CheckLogPole(driver, scene, Hash, AddPiece, AddPanel, Flush);
         var splitPanels = CheckVertexBudget(driver, AddPiece, AddPanel, Flush);
         Call(driver, "StopSession");
+        Check((int)Field(driver, "_dryOnlyGroups") == 0, "shutdown clears the last dry-only weather observation");
         Check(splitPanels.All(r => !r.forceRenderingOff), "stopping restores both budget-split groups");
         Check(panels.Concat(cohorts).All(a => a.All(r => !r.forceRenderingOff)), "shutdown restores every hidden original");
         CheckColorVariation(driver, scene, mergeSetting, material, AddPiece, AddPanel, Flush);
         Field(driver, "_scene", scene);
         CheckInterruptedRebuild(driver, AddPiece, AddPanel);
+        CheckCornerTimbers(driver, scene, Hash, AddPiece, AddPanel, Flush);
         Debug.Log("BATCH_MANAGER_PASS " + checks);
     }
 
@@ -1086,7 +1359,7 @@ public static class BatchManagerFixture
                 Call(driver, "Track", piece, Time.unscaledTime);
             }
             var membership = (IDictionary)Field(driver, "_membership");
-            var cell = membership[pieces[0]];
+            var cell = CellFor(membership, pieces[0]);
             void Step() => Call(driver, "AdvanceBuild", cell, 0L);
             void PrepareProxy()
             {
@@ -1152,8 +1425,10 @@ public static class BatchManagerFixture
         var pieces = new List<Component>();
         var near = new List<MeshRenderer>();
         var far = new List<MeshRenderer>();
+        var partialNear = new List<MeshRenderer>();
+        var partialFar = new List<MeshRenderer>();
         var rejected = new List<MeshRenderer>();
-        foreach (var mat in new[] { accepted, tinted, transparent })
+        foreach (var mat in new[] { accepted, tinted, transparent, accepted })
         {
             for (int i = 0; i < 8; i++)
             {
@@ -1163,11 +1438,14 @@ public static class BatchManagerFixture
                 var high = addPanel(body, "high", Vector3.zero, 0);
                 var low = addPanel(body, "low", Vector3.zero, 0);
                 high.sharedMaterial = low.sharedMaterial = mat;
+                bool partial = pieces.Count > 24;
+                if (partial) low.sharedMaterial = transparent;
                 var lod = body.gameObject.AddComponent<LODGroup>();
                 lod.SetLODs(new[] { new LOD(.18f, new Renderer[] { high }), new LOD(.06f, new Renderer[] { low }) });
                 lod.size = 2;
                 lod.localReferencePoint = Vector3.zero;
-                if (mat == accepted) { near.Add(high); far.Add(low); }
+                if (partial) { partialNear.Add(high); partialFar.Add(low); }
+                else if (mat == accepted) { near.Add(high); far.Add(low); }
                 else rejected.Add(high);
             }
         }
@@ -1194,18 +1472,26 @@ public static class BatchManagerFixture
             SetBool(setting, true);
             Call(driver, "LateUpdate");
             flush();
-            foreach (var distance in new[] { 2f, 60f, 2f })
+            foreach (var distance in new[] { 2f, 10f, 18f, 28f, 60f, 2f })
             {
                 camera.transform.position = (near[0].transform.position + near[7].transform.position) * .5f - Vector3.forward * distance;
                 camera.Render();
-                Check(near.All(r => r.forceRenderingOff == (distance == 2f)) && far.All(r => !r.forceRenderingOff),
-                    "opted-in simple LOD uses the proxy only in the near band and leaves native far sources available");
+                bool merged = distance == 2f || distance == 18f;
+                Check(near.Concat(far).All(r => r.forceRenderingOff == merged),
+                    "color LOD owns both original stages only inside their common near or far band at " + distance);
             }
             foreach (var source in rejected)
             {
                 camera.transform.position = source.transform.position - Vector3.forward * 2f;
                 camera.Render();
                 Check(!source.forceRenderingOff, "transparent and per-object tint materials stay native with color variation enabled");
+            }
+            foreach (float distance in new[] { 2f, 18f })
+            {
+                camera.transform.position = (partialNear[0].transform.position + partialNear[7].transform.position) * .5f - Vector3.forward * distance;
+                camera.Render();
+                Check(partialNear.All(r => r.forceRenderingOff == (distance == 2f)) && partialFar.All(r => !r.forceRenderingOff),
+                    "an unsupported low material keeps the original far stage and retains eligible near batching");
             }
             camera.transform.position = (near[0].transform.position + near[7].transform.position) * .5f - Vector3.forward * 2f;
             camera.Render();

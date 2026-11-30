@@ -14,8 +14,9 @@ internal sealed class BuildingBatchBenchmark : IDisposable
     private readonly BuildingFrameWindow Window = new();
     private readonly double[] _frameMs = new double[Samples];
     private readonly long[] _draws = new long[Samples];
+    private readonly long[] _gpuNs = new long[Samples];
     private readonly string[] _summaries = new string[3];
-    private ProfilerRecorder _drawCounter;
+    private ProfilerRecorder _drawCounter, _gpuCounter;
     private bool _startNoticePending = true;
     private int _windowsDone;
     private double _slots, _checkedSlots, _batches;
@@ -36,6 +37,8 @@ internal sealed class BuildingBatchBenchmark : IDisposable
     {
         try { _drawCounter = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count"); }
         catch (Exception ex) { LiquidStuckFixPlugin.Log.LogInfo($"Scene draw counter unavailable: {ex.Message}"); }
+        try { _gpuCounter = ProfilerRecorder.StartNew(ProfilerCategory.Internal, "GPU Frame Time"); }
+        catch (Exception ex) { LiquidStuckFixPlugin.Log.LogInfo($"GPU frame counter unavailable: {ex.Message}"); }
         Stage = Phase.Off1;
         Report("phase=Off1 measuring with merging off. Keep the same view.");
     }
@@ -85,8 +88,9 @@ internal sealed class BuildingBatchBenchmark : IDisposable
         if (Window.Count > index)
         {
             // Keep the draw count at the same offset as its accepted frame interval.
-            _draws[_windowsDone * BuildingFrameWindow.Frames + index] =
-                _drawCounter.Valid && _drawCounter.Count > 0 ? _drawCounter.LastValue : -1;
+            int sample = _windowsDone * BuildingFrameWindow.Frames + index;
+            _draws[sample] = _drawCounter.Valid && _drawCounter.Count > 0 ? _drawCounter.LastValue : -1;
+            _gpuNs[sample] = _gpuCounter.Valid && _gpuCounter.Count > 0 ? _gpuCounter.LastValue : 0;
         }
         return full && FinishWindow();
     }
@@ -108,7 +112,7 @@ internal sealed class BuildingBatchBenchmark : IDisposable
             _checkedSlots > 0 ? " coverage=native-at-sampled-view" : " coverage=no-audited-sources";
         string timing = FormattableString.Invariant($"frames={Samples} frameMs(avg/p95/p99)={total / Samples:F2}/{_frameMs[Samples * 95 / 100 - 1]:F2}/{_frameMs[Samples * 99 / 100 - 1]:F2}");
         string rendering = FormattableString.Invariant($"drawnSlots/frame={_slots / Samples:F1} checkedSlots/frame={_checkedSlots / Samples:F1} nativeBatchRenderers/frame={_batches / Samples:F1}");
-        _summaries[(int)Stage - 1] = $"summary phase={Stage} color={WantsMerge} {timing} {rendering} {DrawSummary()}{coverage}";
+        _summaries[(int)Stage - 1] = $"summary phase={Stage} color={WantsMerge} {timing} {rendering} {DrawSummary()} {GpuSummary()}{coverage}";
         Stage++;
         _windowsDone = 0;
         _slots = _checkedSlots = _batches = 0;
@@ -135,5 +139,21 @@ internal sealed class BuildingBatchBenchmark : IDisposable
         return FormattableString.Invariant($"sceneDraws(avg/median)={total / count:F1}/{median:F1} drawSamples={count}");
     }
 
-    public void Dispose() => _drawCounter.Dispose();
+    private string GpuSummary()
+    {
+        Array.Sort(_gpuNs);
+        int first = Array.FindIndex(_gpuNs, value => value > 0);
+        if (first < 0) return "gpuMs(avg/p95)=unavailable gpuSamples=0";
+        int count = Samples - first;
+        double sum = 0;
+        for (int i = first; i < Samples; i++) sum += _gpuNs[i];
+        int p95 = first + (count * 95 + 99) / 100 - 1;
+        return FormattableString.Invariant($"gpuMs(avg/p95)={sum / count / 1e6:F2}/{_gpuNs[p95] / 1e6:F2} gpuSamples={count}");
+    }
+
+    public void Dispose()
+    {
+        _drawCounter.Dispose();
+        _gpuCounter.Dispose();
+    }
 }

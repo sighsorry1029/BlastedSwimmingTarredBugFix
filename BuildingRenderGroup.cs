@@ -14,6 +14,9 @@ namespace BlastedSwimmingTarredBugFix;
 // Owns only its visual proxies and source visibility flags. The original LODGroups keep their settings.
 internal sealed class BuildingRenderGroup : IDisposable
 {
+    private const float WideBatchDiagonal = 12f;
+    private const int DetailedBatchTriangles = 512;
+    private const float NativeCloseDistance = 8f, ResumeMergeDistance = 10f;
     private static readonly int Noise = Shader.PropertyToID("_ValueNoise"), VertexNoise = Shader.PropertyToID("_ValueNoiseVertex");
     private static readonly int Mode = Shader.PropertyToID("_Mode"), ZWrite = Shader.PropertyToID("_ZWrite"),
         SrcBlend = Shader.PropertyToID("_SrcBlend"), DstBlend = Shader.PropertyToID("_DstBlend");
@@ -25,6 +28,7 @@ internal sealed class BuildingRenderGroup : IDisposable
     {
         private readonly RenderState _state;
         private readonly int _sizeMillimeters;
+        private readonly float _wornNoise;
         private readonly float _near, _far;
         private readonly bool _mixedLod, _nativeFar, _cameraRange, _colorVariation;
         private readonly Material? _pole, _staticBody;
@@ -32,6 +36,7 @@ internal sealed class BuildingRenderGroup : IDisposable
         internal Cohort(BuildingRenderSelection.Unit unit)
         {
             _state = State(unit.Stages[0][0]);
+            _wornNoise = unit.WornNoise;
             _sizeMillimeters = Mathf.RoundToInt(unit.WorldSize * 1000f);
             _near = unit.Heights.Length > 0 ? unit.Heights[0] : -1f;
             _far = unit.Heights.Length > 1 ? unit.Heights[1] : -1f;
@@ -47,6 +52,7 @@ internal sealed class BuildingRenderGroup : IDisposable
     private readonly struct SourceSlot
     {
         internal readonly MeshRenderer Renderer;
+        internal readonly GameObject Owner;
         internal readonly MeshFilter Filter;
         internal readonly Mesh Mesh;
         internal readonly Matrix4x4 World;
@@ -58,11 +64,12 @@ internal sealed class BuildingRenderGroup : IDisposable
         internal SourceSlot(MeshRenderer renderer, MeshFilter filter, List<Material> materials, int lod, BuildingMaterialOverrides.Values properties)
         {
             Renderer = renderer;
+            Owner = renderer.gameObject;
             Filter = filter;
             Mesh = filter.sharedMesh;
             World = renderer.localToWorldMatrix;
             Lod = lod;
-            State = BuildingRenderGroup.State(renderer);
+            State = ReadState(renderer, Owner, materials[0]);
             Properties = properties;
             MultipleMaterials = materials.Count > 1 ? materials.ToArray() : null;
         }
@@ -129,32 +136,49 @@ internal sealed class BuildingRenderGroup : IDisposable
     private readonly Material? _poleBodyMaterial;
     private readonly bool? _standardBody;
     private readonly bool _usesColorVariation;
+    private readonly float _wornNoise;
     private readonly List<(RenderState State, Shader Shader, Mesh Mesh, MeshRenderer Renderer)> _batches = new();
     private readonly List<Material> _sharedMaterials = new(1);
     private MaterialPropertyBlock? _overrideScratch;
     private GameObject? _proxy;
     private LODGroup? _proxyLod;
     private bool _hidden, _disposed, _committed;
+    private bool _sourceRejected;
     private bool _hasFragmentWitnesses;
     private readonly Vector3 _lodCenter;
+    private readonly bool _limitLodRange;
+    private readonly bool _cornerTimbers;
+    private Bounds _lodCenters, _nearBounds, _batchBounds;
     private float _lodRadius, _nearDistanceScale;
+    private float _farStartScale, _farEndScale;
+    private bool _preferNativeClose;
+    private Camera? _lastCamera;
+    private bool _lastCloseAllowed;
+    private Camera? _nativeCamera;
+    private Vector3 _nativePosition;
+    private float _nativeFactor, _nativeRadiusSquared;
+    private bool _outsideFrustum;
 
     internal int SourceCount => _sources.Length;
-    internal bool NeedsCameraRange { get; }
+    internal bool NeedsCameraRange => _limitLodRange || _preferNativeClose || _cornerTimbers;
+    internal bool StableForView => _hidden ? _cornerTimbers : _nativeCamera is not null || _outsideFrustum;
     internal bool DrawingProxy => _hidden;
+    internal bool RestingClose => _preferNativeClose && _lastCamera && !_lastCloseAllowed && !_hidden;
     internal int NearRendererCount { get; private set; }
     internal int OriginalNearDrawCount { get; private set; }
     internal bool MixedLod { get; }
-    internal bool RequiresDryIntact => _poleBodyMaterial is not null;
+    internal bool RequiresDryIntact => _poleBodyMaterial is not null || _cornerTimbers;
     internal MeshRenderer Source(int index) => _sources[index].Renderer;
     internal int ProxyRendererCount => _batches.Count;
     internal int OriginalLodCount => _originalLods.Length;
     internal bool ValidateLodLayout(int index) => _originalLods[index].MatchesLayout();
 
-    internal static RenderState State(MeshRenderer r) =>
-        (r.sharedMaterial, r.gameObject.layer, r.renderingLayerMask, r.shadowCastingMode, r.receiveShadows,
+    private static RenderState State(MeshRenderer r) => ReadState(r, r.gameObject, r.sharedMaterial);
+
+    private static RenderState ReadState(MeshRenderer r, GameObject owner, Material material) =>
+        (material, owner.layer, r.renderingLayerMask, r.shadowCastingMode, r.receiveShadows,
             r.lightProbeUsage, r.reflectionProbeUsage, r.motionVectorGenerationMode, r.rendererPriority,
-            r.allowOcclusionWhenDynamic, r.staticShadowCaster, r.gameObject.scene);
+            r.allowOcclusionWhenDynamic, r.staticShadowCaster, owner.scene);
 
     private static bool NoLightmap(int index) => index == -1 || index == 0xffff;
 
@@ -171,19 +195,19 @@ internal sealed class BuildingRenderGroup : IDisposable
     }
 
     internal static bool SupportsMaterials(List<Material> materials, int subMeshes, Material? poleMaterial = null, Material? staticBodyMaterial = null,
-        bool allowColorVariation = false)
+        bool allowColorVariation = false, float wornNoise = 0f)
     {
         if (materials.Count != subMeshes || ((poleMaterial is not null || staticBodyMaterial is not null) && subMeshes != 1)) return false;
         foreach (var material in materials)
-            if (!AllowsMaterial(material, poleMaterial, staticBodyMaterial, allowColorVariation)) return false;
+            if (!AllowsMaterial(material, poleMaterial, staticBodyMaterial, allowColorVariation, wornNoise)) return false;
         return true;
     }
 
-    private static bool AllowsMaterial(Material m, Material? poleMaterial, Material? staticBodyMaterial, bool allowColorVariation)
+    private static bool AllowsMaterial(Material m, Material? poleMaterial, Material? staticBodyMaterial, bool allowColorVariation, float wornNoise)
     {
         if (!m || !m.shader) return false;
         if (staticBodyMaterial is null)
-            return m.shader.name == "Custom/Piece" && AllowsMaterialValues(m, poleMaterial, allowColorVariation: allowColorVariation);
+            return m.shader.name == "Custom/Piece" && AllowsMaterialValues(m, poleMaterial, allowColorVariation: allowColorVariation, wornNoise: wornNoise);
         bool iron = m.name == "iron";
         return m == staticBodyMaterial && (iron ? m.shader.name == "Standard" : m.name == "stonefence_mat" && m.shader.name == "Custom/StaticRock") &&
             AllowsMaterialValues(m, poleMaterial, iron);
@@ -192,7 +216,7 @@ internal sealed class BuildingRenderGroup : IDisposable
     internal static bool HasObjectNoise(Material material) => material.HasProperty(Noise) && material.GetFloat(Noise) != 0f;
 
     private static bool AllowsMaterialValues(Material m, Material? poleMaterial = null, bool? standardBody = null, bool allowColorVariation = false,
-        Dictionary<Material, bool>? frameColorChecks = null)
+        Dictionary<Material, bool>? frameColorChecks = null, float wornNoise = 0f)
     {
         if (standardBody.HasValue)
         {
@@ -209,11 +233,13 @@ internal sealed class BuildingRenderGroup : IDisposable
                 m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) == 0f;
         if (!HasObjectNoise(m)) return m.renderQueue < 2500;
         if (!allowColorVariation) return false;
+        float noise = m.GetFloat(Noise);
+        if (!(noise is > 0f and <= 1f || noise == wornNoise)) return false;
         if (frameColorChecks != null && frameColorChecks.TryGetValue(m, out bool known)) return known;
         // Combining rotated bodies changes their shader's object origin. Only the opaque
         // vertex-noise variant can merge when color variation is allowed.
         bool accepted = m.renderQueue == (int)RenderQueue.Geometry &&
-            m.GetFloat(Noise) is > 0f and <= 1f && m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) is > 0.5f and <= 1f &&
+            m.HasProperty(VertexNoise) && m.GetFloat(VertexNoise) is > 0.5f and <= 1f &&
             (!m.HasProperty(Moveable) || m.GetFloat(Moveable) == 0f) &&
             (!m.HasProperty(Triplanar) || m.GetFloat(Triplanar) == 0f || !m.HasProperty(LocalTriplanar) || m.GetFloat(LocalTriplanar) == 0f) &&
             (!m.HasProperty(Mode) || m.GetFloat(Mode) == 0f) && (!m.HasProperty(ZWrite) || m.GetFloat(ZWrite) == 1f) &&
@@ -227,8 +253,8 @@ internal sealed class BuildingRenderGroup : IDisposable
         return accepted;
     }
 
-    internal bool PropertiesMatch(int slot) =>
-        BuildingMaterialOverrides.TryRead(_sources[slot].Renderer, ref _overrideScratch, _sharedMaterials, out var values) &&
+    internal bool PropertiesMatch(int slot, bool materialsAlreadyRead = false) =>
+        BuildingMaterialOverrides.TryRead(_sources[slot].Renderer, ref _overrideScratch, _sharedMaterials, out var values, materialsAlreadyRead) &&
         values == _sources[slot].Properties;
 
     internal BuildingRenderGroup(MeshRenderer[][] stages, Vector3 referencePoint, List<BuildingRenderSelection.Unit> units)
@@ -237,14 +263,19 @@ internal sealed class BuildingRenderGroup : IDisposable
         bool hasLod = first.Heights.Length != 0;
         MixedLod = first.MixedLod;
         _usesColorVariation = first.UsesColorVariation;
+        _wornNoise = first.WornNoise;
+        // Replacing small native instancing batches cost frame time in the mixed base.
+        // Each intact corner contributes eight independent struts; the thatch keeps its own LOD.
+        _cornerTimbers = units.Count > 64 * 8 && first.IsCornerTimber && units.All(unit => unit.IsCornerTimber);
         _poleBodyMaterial = first.PoleBodyMaterial;
         var staticBodyMaterial = first.StaticBodyMaterial;
         _standardBody = staticBodyMaterial ? staticBodyMaterial!.name == "iron" : null;
         _sources = new SourceSlot[stages.Sum(stage => stage.Length)];
         _originalLods = new OriginalLod[hasLod ? units.Count : 0];
-        NeedsCameraRange = first.NeedsCameraRange ||
+        _limitLodRange = first.NeedsCameraRange ||
             (hasLod && _poleBodyMaterial is null && stages[0].Length < BuildingBatchRenderer.MinimumSlots);
         _lodCenter = referencePoint;
+        _lodCenters = new Bounds(referencePoint, Vector3.zero);
     }
 
     // The parent stays inactive until the original LODs and sources pass a final check together.
@@ -257,7 +288,7 @@ internal sealed class BuildingRenderGroup : IDisposable
             (hasLod ? stages.Length != transitionHeights.Length : stages.Length != 1) ||
             units.Count == 0 || (_poleBodyMaterial is not null && (!MixedLod || stages.Length != 1)) ||
             units.Any(unit => hasLod != (bool)unit.Lod || unit.MixedLod != MixedLod || unit.UsesColorVariation != _usesColorVariation ||
-                unit.PoleBodyMaterial != _poleBodyMaterial || unit.StaticBodyMaterial != staticBodyMaterial))
+                unit.PoleBodyMaterial != _poleBodyMaterial || unit.StaticBodyMaterial != staticBodyMaterial || unit.WornNoise != _wornNoise))
             throw new ArgumentException("Incomplete building LOD stages.");
         if (hasLod && (!(worldSize > 0f) || float.IsInfinity(worldSize)))
             throw new ArgumentException("Invalid world size for building LOD.");
@@ -267,7 +298,7 @@ internal sealed class BuildingRenderGroup : IDisposable
                 throw new ArgumentException("Invalid building LOD transition.");
 
         var owners = new Dictionary<MeshRenderer, (int Owner, int Stage)>();
-        float minSize = worldSize;
+        float minSize = worldSize, maxSize = worldSize;
         for (int i = 0; i < _originalLods.Length; i++)
         {
             if (!units[i].Lod || !units[i].Piece)
@@ -279,9 +310,11 @@ internal sealed class BuildingRenderGroup : IDisposable
             _originalLods[i] = original;
             var scale = original.Owner.transform.lossyScale;
             float size = original.Owner.size * Mathf.Max(Mathf.Abs(scale.x), Mathf.Max(Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
-            if (NeedsCameraRange)
+            if (_limitLodRange)
             {
                 minSize = Mathf.Min(minSize, size);
+                maxSize = Mathf.Max(maxSize, size);
+                _lodCenters.Encapsulate(units[i].ReferencePoint);
                 _lodRadius = Mathf.Max(_lodRadius, Vector3.Distance(referencePoint, units[i].ReferencePoint));
             }
             // Ignore sub-millimetre differences from rotating equally scaled prefab instances.
@@ -313,8 +346,15 @@ internal sealed class BuildingRenderGroup : IDisposable
             yield return true;
         }
 
-        if (NeedsCameraRange)
+        if (_limitLodRange)
+        {
             _nearDistanceScale = transitionHeights[0] > 0f ? minSize / transitionHeights[0] : float.PositiveInfinity;
+            if (stages.Length == 2)
+            {
+                _farStartScale = maxSize / transitionHeights[0];
+                _farEndScale = transitionHeights[1] > 0f ? minSize / transitionHeights[1] : float.PositiveInfinity;
+            }
+        }
         if (!stages[0][0]) throw new ArgumentException("Building render sources changed during selection.");
         Scene scene = stages[0][0].gameObject.scene;
         _proxy = new GameObject("Blasted building cell") { hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSave };
@@ -338,7 +378,7 @@ internal sealed class BuildingRenderGroup : IDisposable
         for (int level = 0; level < stages.Length; level++)
         {
             var proxies = new List<Renderer>();
-            var cohorts = new Dictionary<(RenderState State, int Layout, Mesh? PoleModel, BuildingMaterialOverrides.Values Properties), List<(int Slot, int SubMesh)>>();
+            var cohorts = new Dictionary<(RenderState State, int Layout, Mesh? PoleModel, BuildingMaterialOverrides.Values Properties, Vector3Int Region), List<(int Slot, int SubMesh)>>();
             foreach (var renderer in stages[level])
             {
                 if (!renderer || !unique.Add(renderer) || !renderer.enabled || !renderer.gameObject.activeInHierarchy ||
@@ -346,8 +386,8 @@ internal sealed class BuildingRenderGroup : IDisposable
                     !renderer.TryGetComponent(out MeshFilter filter) || !SupportsMesh(filter.sharedMesh))
                     throw new ArgumentException("Building render sources changed during selection.");
                 renderer.GetSharedMaterials(_sharedMaterials);
-                if (!SupportsMaterials(_sharedMaterials, filter.sharedMesh.subMeshCount, _poleBodyMaterial, staticBodyMaterial, _usesColorVariation) ||
-                    !BuildingMaterialOverrides.TryRead(renderer, ref _overrideScratch, _sharedMaterials, out var properties))
+                if (!SupportsMaterials(_sharedMaterials, filter.sharedMesh.subMeshCount, _poleBodyMaterial, staticBodyMaterial, _usesColorVariation, _wornNoise) ||
+                    !BuildingMaterialOverrides.TryRead(renderer, ref _overrideScratch, _sharedMaterials, out var properties, materialsAlreadyRead: true))
                     throw new ArgumentException("Building material slots changed during selection.");
                 int lod = -1;
                 if (hasLod)
@@ -360,15 +400,23 @@ internal sealed class BuildingRenderGroup : IDisposable
                 _sources[slot] = source;
                 int layout = LayoutOf(source.Mesh);
                 var state = source.State;
+                var bounds = level == 0 ? renderer.bounds : default;
+                // Keep one ownership group. Smaller mesh bounds let Unity cull dense roof timbers independently.
+                var region = _cornerTimbers ? Vector3Int.FloorToInt(bounds.center / 16f) : default;
                 for (int subMesh = 0; subMesh < _sharedMaterials.Count; subMesh++)
                 {
                     state.Material = _sharedMaterials[subMesh];
-                    var key = (state, layout, _poleBodyMaterial is null ? null : source.Mesh, properties);
+                    var key = (state, layout, _poleBodyMaterial is null ? null : source.Mesh, properties, region);
                     if (!cohorts.TryGetValue(key, out var parts))
                         cohorts.Add(key, parts = new());
                     parts.Add((slot, subMesh));
                 }
-                if (level == 0) OriginalNearDrawCount += _sharedMaterials.Count;
+                if (level == 0)
+                {
+                    OriginalNearDrawCount += _sharedMaterials.Count;
+                    if (slot == 0) _nearBounds = bounds;
+                    else _nearBounds.Encapsulate(bounds);
+                }
                 slot++;
                 yield return true;
             }
@@ -377,7 +425,16 @@ internal sealed class BuildingRenderGroup : IDisposable
                 proxies.Add(BuildBatch(cohort.Key.State, cohort.Key.Properties, cohort.Value));
                 yield return true;
             }
-            if (level == 0) NearRendererCount = proxies.Count;
+            if (level == 0)
+            {
+                NearRendererCount = proxies.Count;
+                long triangles = 0;
+                foreach (var batch in _batches)
+                    triangles += (long)batch.Mesh.GetIndexCount(0) / 3;
+                // Wide, detailed batches submit the whole mesh when a nearby camera sees just one end.
+                _preferNativeClose = !_cornerTimbers && _nearBounds.size.sqrMagnitude >= WideBatchDiagonal * WideBatchDiagonal &&
+                    triangles >= DetailedBatchTriangles;
+            }
             if (hasLod) levels[level] = new LOD(transitionHeights[level], proxies.ToArray());
         }
         if (hasLod)
@@ -413,6 +470,8 @@ internal sealed class BuildingRenderGroup : IDisposable
     {
         Bounds bounds = _sources[inputs[0].Slot].Renderer.bounds;
         for (int i = 1; i < inputs.Count; i++) bounds.Encapsulate(_sources[inputs[i].Slot].Renderer.bounds);
+        if (_batches.Count == 0) _batchBounds = bounds;
+        else _batchBounds.Encapsulate(bounds);
         var local = Matrix4x4.Translate(-bounds.center);
         var parts = new CombineInstance[inputs.Count];
         int vertices = 0;
@@ -465,12 +524,12 @@ internal sealed class BuildingRenderGroup : IDisposable
 
     internal bool ValidateFrameState(Dictionary<Material, bool>? frameColorChecks)
     {
-        if (_disposed || (_hasFragmentWitnesses && !BuildingFragmentVisibility.Available) || !_proxy || _proxy!.activeSelf != _hidden ||
+        if (_sourceRejected || _disposed || (_hasFragmentWitnesses && !BuildingFragmentVisibility.Available) || !_proxy || _proxy!.activeSelf != _hidden ||
             (_originalLods.Length > 0 && (!_proxyLod || !_proxyLod!.enabled))) return false;
         foreach (var batch in _batches)
             if (!batch.Mesh || !batch.Renderer || !batch.Renderer.enabled || !batch.State.Material ||
                 batch.State.Material.shader != batch.Shader ||
-                !AllowsMaterialValues(batch.State.Material, _poleBodyMaterial, _standardBody, _usesColorVariation, frameColorChecks))
+                !AllowsMaterialValues(batch.State.Material, _poleBodyMaterial, _standardBody, _usesColorVariation, frameColorChecks, _wornNoise))
                 return false;
         return true;
     }
@@ -482,10 +541,18 @@ internal sealed class BuildingRenderGroup : IDisposable
         foreach (var unit in units)
         {
             if (!unit.Piece || !unit.Piece.isActiveAndEnabled ||
-                (unit.Piece != previous && !selection.CanTrack(unit.Piece, scene))) return false;
+                (unit.Piece != previous && (!selection.CanTrack(unit.Piece, scene) ||
+                    (RequiresDryIntact && !BuildingRenderSelection.IsDryIntact(unit.Piece))))) return false;
             previous = unit.Piece;
             var body = BuildingRenderSelection.ActiveBody(unit.Piece);
             if (!body || !body!.transform.IsChildOf(unit.Piece.transform)) return false;
+            if (_wornNoise != 0f)
+            {
+                var prefab = scene ? scene!.GetPrefab(unit.Piece.GetComponent<ZNetView>().GetZDO().GetPrefab()) : null;
+                if (!prefab || body != unit.Piece.m_worn || !unit.Lod ||
+                    BuildingRenderSelection.OriginalWornNoise(unit.Piece, body.transform, unit.Lod!, unit.Lod!.GetLODs(), prefab!) != _wornNoise)
+                    return false;
+            }
             foreach (var stage in unit.Stages)
                 foreach (var source in stage)
                     if (!source || !source.transform.IsChildOf(body.transform)) return false;
@@ -495,25 +562,100 @@ internal sealed class BuildingRenderGroup : IDisposable
                     if (BuildingFragmentVisibility.HasWitness(source, unit.Piece.gameObject, _proxy!) != needsWitness)
                         return false;
         }
-        for (int i = 0; i < _originalLods.Length; i++)
-            if (!ValidateLodLayout(i)) return false;
-        for (int i = 0; i < _sources.Length; i++)
-            if (!ValidateSource(i)) return false;
+        if (!ValidateAllSources()) return false;
         _committed = true;
         if (!NeedsCameraRange) SetDrawingProxy(true);
         return true;
     }
 
-    internal void ApplyCameraRange(Vector3 cameraPosition, float distanceFactor)
+    // Only a distance rejection certifies a radius where the originals remain in use.
+    // A frustum miss is valid only for the exact culling matrix. Deferred wake budgets always retry.
+    internal void ApplyCameraRange(Camera camera, Vector3 cameraPosition, float distanceFactor, bool outerCamera, bool sameView,
+        ref int wakeBudget, in Matrix4x4 cullingMatrix, Plane[] planes, ref bool planesReady)
     {
-        // All original centers and the proxy must be inside the near band. Outside it,
-        // each untouched native LODGroup culls its own piece at its exact transition.
-        float range = _nearDistanceScale * distanceFactor - _lodRadius;
-        bool merge = distanceFactor > 0f && range > 0f && (cameraPosition - _lodCenter).sqrMagnitude < range * range;
-        if (_hidden == merge || _disposed) return;
+        // These independent timbers always use the same mesh. Wake them when a camera first
+        // sees their bounds; subsequent cameras can use the proxy at any distance.
+        if (_cornerTimbers && _hidden) return;
+        if (sameView && _outsideFrustum) return;
+        _outsideFrustum = false;
+        if (outerCamera && !_hidden && ReferenceEquals(camera, _nativeCamera) && distanceFactor == _nativeFactor &&
+            (cameraPosition - _nativePosition).sqrMagnitude < _nativeRadiusSquared) return;
+        _nativeCamera = null;
+        bool merge = distanceFactor > 0f;
+        float clearance = merge ? 0f : float.PositiveInfinity;
+        float closeClearance = float.PositiveInfinity;
+        if (merge && _preferNativeClose)
+        {
+            // For the same camera, leave a 2m gap between release and re-entry.
+            float distance = outerCamera && _lastCamera == camera && _lastCloseAllowed ? NativeCloseDistance : ResumeMergeDistance;
+            float squared = _nearBounds.SqrDistance(cameraPosition);
+            merge = squared > distance * distance;
+            if (!merge) clearance = distance - Mathf.Sqrt(squared);
+            else closeClearance = Mathf.Sqrt(squared) - NativeCloseDistance;
+            if (outerCamera)
+            {
+                _lastCamera = camera;
+                _lastCloseAllowed = merge;
+            }
+        }
+        if (merge && _limitLodRange)
+        {
+            const float margin = 0.8f;
+            float near = _nearDistanceScale * distanceFactor * margin - _lodRadius;
+            float centerSquared = (cameraPosition - _lodCenter).sqrMagnitude;
+            merge = near > 0f && centerSquared < near * near;
+            if (!merge) clearance = near > 0f ? Mathf.Sqrt(centerSquared) - near : float.PositiveInfinity;
+            if (!merge && _farEndScale > 0f)
+            {
+                // Use the actual low meshes only when every original center (and the proxy)
+                // is past the first transition and still inside the last culling distance.
+                float start = _farStartScale * distanceFactor / margin;
+                float end = _farEndScale * distanceFactor * margin;
+                var delta = cameraPosition - _lodCenters.center;
+                var farthest = new Vector3(Mathf.Abs(delta.x), Mathf.Abs(delta.y), Mathf.Abs(delta.z)) + _lodCenters.extents;
+                float closestSquared = _lodCenters.SqrDistance(cameraPosition);
+                float farthestSquared = farthest.sqrMagnitude;
+                merge = closestSquared > start * start && farthestSquared < end * end;
+                if (!merge) clearance = Mathf.Min(clearance, Mathf.Max(start - Mathf.Sqrt(closestSquared), Mathf.Sqrt(farthestSquared) - end));
+            }
+        }
+        clearance = Mathf.Min(clearance, closeClearance);
+        if (!merge && outerCamera && clearance > 0.001f)
+        {
+            _nativeCamera = camera;
+            _nativePosition = cameraPosition;
+            _nativeFactor = distanceFactor;
+            float radius = clearance - 0.001f;
+            _nativeRadiusSquared = radius * radius;
+        }
+        if (_hidden == merge || _disposed || _sourceRejected) return;
         if (merge)
-            for (int i = 0; i < _sources.Length; i++)
-                if (!ValidateSource(i)) return;
+        {
+            // Offscreen originals still cast shadows. Validate and hide them when their group enters view.
+            if (!planesReady)
+            {
+                GeometryUtility.CalculateFrustumPlanes(cullingMatrix, planes);
+                planesReady = true;
+            }
+            if (!GeometryUtility.TestPlanesAABB(planes, _batchBounds))
+            {
+                _outsideFrustum = outerCamera;
+                return;
+            }
+            // Several cameras can cross the same bands in one frame. Keep deferred groups
+            // entirely native. A group larger than a fresh budget can still wake atomically.
+            if (wakeBudget >= 0)
+            {
+                if (_sources.Length > wakeBudget && wakeBudget != BuildingBatchRenderer.WakeSlotsPerFrame) return;
+                wakeBudget = Math.Max(0, wakeBudget - _sources.Length);
+            }
+            if (!ValidateFrameState(null) || !ValidateAllSources())
+            {
+                // Leave originals visible until the manager releases and rebuilds this group.
+                _sourceRejected = true;
+                return;
+            }
+        }
         SetDrawingProxy(merge);
     }
 
@@ -533,19 +675,64 @@ internal sealed class BuildingRenderGroup : IDisposable
         catch { Dispose(); throw; }
     }
 
-    internal bool ValidateSource(int i)
+    private bool ValidateAllSources()
     {
-        var source = _sources[i];
+        // This pass runs synchronously. A layout check includes the owner's live state,
+        // including its transform and active body, which can be shared by many source slots.
+        foreach (var lod in _originalLods)
+            if (!lod.MatchesLayout()) return false;
+        AuditSlice slice = default;
+        for (int i = 0; i < _sources.Length; i++)
+            if (!ValidateRenderer(i, ref slice)) return false;
+        return true;
+    }
+
+    // Lives on the stack for a single group's uninterrupted sequence of property reads.
+    // A camera reactivation, later frame, or another group always starts with an empty slice.
+    internal struct AuditSlice
+    {
+        internal int LastLodPlusOne;
+        private Mesh? _mesh;
+        private int _subMeshes;
+
+        internal bool MatchesMesh(Mesh mesh, int materialCount)
+        {
+            if (!ReferenceEquals(mesh, _mesh))
+            {
+                if (!mesh) return false;
+                _mesh = mesh;
+                _subMeshes = mesh.subMeshCount;
+            }
+            return _subMeshes == materialCount;
+        }
+    }
+
+    internal bool ValidateSource(int i, ref AuditSlice slice)
+    {
+        int lod = _sources[i].Lod;
+        if (lod >= 0 && lod + 1 != slice.LastLodPlusOne)
+        {
+            if (!_originalLods[lod].Matches()) return false;
+            slice.LastLodPlusOne = lod + 1;
+        }
+        return ValidateRenderer(i, ref slice);
+    }
+
+    private bool ValidateRenderer(int i, ref AuditSlice slice)
+    {
+        ref readonly var source = ref _sources[i];
         var r = source.Renderer;
-        if (!r || !r.enabled || r.forceRenderingOff != _hidden || !r.gameObject.activeInHierarchy ||
-            !source.Filter || !source.Mesh || source.Filter.sharedMesh != source.Mesh || !r.localToWorldMatrix.Equals(source.World) ||
-            (source.Lod >= 0 && !_originalLods[source.Lod].Matches())) return false;
+        if (!r || !r.enabled || r.forceRenderingOff != _hidden) return false;
+        var owner = source.Owner;
+        if (!owner.activeInHierarchy ||
+            !source.Filter || source.Filter.sharedMesh != source.Mesh || !r.localToWorldMatrix.Equals(source.World)) return false;
         r.GetSharedMaterials(_sharedMaterials);
         int count = source.MultipleMaterials?.Length ?? 1;
-        if (_sharedMaterials.Count != count || source.Mesh.subMeshCount != count || !State(r).Equals(source.State)) return false;
+        if (_sharedMaterials.Count != count || !slice.MatchesMesh(source.Mesh, count) || ReadState(r, owner, _sharedMaterials[0]) != source.State) return false;
         for (int j = 1; j < count; j++)
             if (_sharedMaterials[j] != source.MultipleMaterials![j]) return false;
-        return (!_hasFragmentWitnesses || BuildingFragmentVisibility.BoundsMatch(r)) && PropertiesMatch(i) && SupportsRenderer(r);
+        return (!_hasFragmentWitnesses || BuildingFragmentVisibility.BoundsMatch(r)) &&
+            PropertiesMatch(i, materialsAlreadyRead: true) && SupportsRenderer(r);
     }
 
     public void Dispose()

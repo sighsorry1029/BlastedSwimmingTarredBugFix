@@ -178,4 +178,16 @@ SceneObjectLifecycle.AfterSceneDestroyed(ZNetScene.instance);
 var recoveryField = typeof(SceneObjectLifecycle).GetField("_recoveryScene", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
 Check(sceneField.GetValue(null) == null && recoveryField.GetValue(null) == null, "World teardown must release scene references");
 
+Reset();
+var (settled, settledView) = Add(600);
+uint clean = ZNetSceneRemoveObjectsPatch.CleanPasses;
+Sweep(settled, settled); // A duplicated query entry still names one live registration.
+Check(ZNetSceneRemoveObjectsPatch.CleanPasses == unchecked(clean + 1), "Complete registration may certify an idle pass");
+clean = ZNetSceneRemoveObjectsPatch.CleanPasses;
+Sweep(settled, new ZDO { m_uid = new(601) });
+Check(ZNetSceneRemoveObjectsPatch.CleanPasses == clean, "A queried ZDO awaiting registration must keep the sweep awake");
+settledView.Alive = false;
+Sweep(settled);
+Check(ZNetSceneRemoveObjectsPatch.CleanPasses == clean, "Repairing a dead view must not certify the same pass");
+
 Console.WriteLine($"PASS: {assertions} scene lifecycle assertions (linked production code with state fixtures; not Unity runtime).");

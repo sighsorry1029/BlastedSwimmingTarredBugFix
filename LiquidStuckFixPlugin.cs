@@ -14,7 +14,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 {
     public const string ModGuid = "sighsorry.blastedswimmingtarredbugfix";
     public const string ModName = "BlastedSwimmingTarredBugFix";
-    public const string ModVersion = "1.3.1";
+    public const string ModVersion = "1.3.2";
 
     internal const string MyPitsDontLeakGuid = "Azumatt.MyPitsDontLeak";
     internal const string ScenicGuid = "redseiko.valheim.scenic";
@@ -51,6 +51,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
     private Harmony? _liquidHarmony;
     private Harmony? _liquidVolumeHarmony;
     private Harmony? _sceneCleanupHarmony;
+    private Harmony? _sceneIdleHarmony;
     private Harmony? _runtimeHarmony;
     private Harmony? _equipmentModifierHarmony;
     private Harmony? _runtimeObjectGuardsHarmony;
@@ -113,6 +114,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
 
     private void Start()
     {
+        InstallModule(ref _sceneIdleHarmony, ModGuid + ".SceneIdle", "Settled scene updates", SceneIdleUpdates.Install);
         // All BepInEx plugins have been discovered before checking whether the
         // standalone crafting sound fix already owns this responsibility.
         InstallModule(ref _craftingTabSoundHarmony, CraftingTabSoundHarmonyId, "Crafting tab sound",
@@ -156,6 +158,7 @@ public sealed class LiquidStuckFixPlugin : BaseUnityPlugin
         StopSupportLookupModule();
         StopRuntimeModule();
         StopCharacterLifecycleModule();
+        StopOptionalRuntimeModule(ref _sceneIdleHarmony, "settled scene updates", SceneIdleUpdates.Stop);
         StopSceneCleanupModule();
         StopLiquidVolumeModule();
         StopLiquidStateModule();

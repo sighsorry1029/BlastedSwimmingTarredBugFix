@@ -22,10 +22,13 @@ internal sealed class BuildingRenderSelection
         internal readonly bool NativeFarStage;
         internal readonly bool NeedsCameraRange;
         internal readonly bool UsesColorVariation;
+        internal readonly float WornNoise;
         internal readonly Material? PoleBodyMaterial;
         internal readonly Material? StaticBodyMaterial;
         internal readonly LOD[]? LayoutWithEmptySlots;
         internal readonly int InstancedPrefab;
+
+        internal bool IsCornerTimber => InstancedPrefab == RoofCornerHash && Lod is null;
 
         internal Unit(Unit original, int instancedPrefab)
         {
@@ -35,7 +38,7 @@ internal sealed class BuildingRenderSelection
 
         internal Unit(WearNTear piece, MeshRenderer[][] stages, LODGroup? lod, float size, float[] heights, Vector3 reference,
             bool mixedLod = false, LOD[]? layoutWithEmptySlots = null, Material? poleBodyMaterial = null,
-            bool nativeFarStage = false, Material? staticBodyMaterial = null, bool usesColorVariation = false)
+            bool nativeFarStage = false, Material? staticBodyMaterial = null, bool usesColorVariation = false, float wornNoise = 0f)
         {
             Piece = piece;
             Stages = stages;
@@ -46,6 +49,7 @@ internal sealed class BuildingRenderSelection
             MixedLod = mixedLod;
             NativeFarStage = nativeFarStage;
             UsesColorVariation = usesColorVariation;
+            WornNoise = wornNoise;
             NeedsCameraRange = lod && (usesColorVariation || NeedsNativeLod(piece, mixedLod, nativeFarStage, poleBodyMaterial));
             PoleBodyMaterial = poleBodyMaterial;
             StaticBodyMaterial = staticBodyMaterial;
@@ -69,6 +73,7 @@ internal sealed class BuildingRenderSelection
     private static readonly int SteepRoofWallHash = "wood_wall_roof_45".GetStableHashCode();
     private static readonly int IronStackHash = "bar_iron_stack".GetStableHashCode();
     private static readonly int StoneFenceHash = "stone_fence".GetStableHashCode();
+    private static readonly int WoodWallHash = "woodwall".GetStableHashCode(), BlackMarbleHash = "blackmarble_1x1".GetStableHashCode();
     private readonly Dictionary<int, (GameObject Prefab, string? Blocker)> _prefabs = new();
     private readonly List<Component> _components = new();
     private readonly List<LODGroup> _lods = new();
@@ -214,6 +219,8 @@ internal sealed class BuildingRenderSelection
         int prefabHash = wear.GetComponent<ZNetView>().GetZDO().GetPrefab();
         var staticPrefab = scene && (prefabHash == IronStackHash || prefabHash == StoneFenceHash)
             ? scene!.GetPrefab(prefabHash) : null;
+        var wornPrefab = scene && model == wear.m_worn && model != wear.m_new && (prefabHash == WoodWallHash || prefabHash == BlackMarbleHash)
+            ? scene!.GetPrefab(prefabHash) : null;
         for (int i = 0; i < _lods.Count; i++)
         {
             if (!_lods[i].gameObject.activeInHierarchy) continue;
@@ -240,7 +247,8 @@ internal sealed class BuildingRenderSelection
                 levels[0].renderers.Length == 1 && levels[1].renderers.Length == 1 &&
                 levels[0].renderers[0] is MeshRenderer near && MatchingPrefabSlots(wear, lod, levels, staticPrefab) != null
                 ? OriginalBodyMaterial(wear, near, staticPrefab, "stone_hgih", "default", "stonefence_mat") : null;
-            string? reason = CollectLod(wear, model.transform, lod, levels, units, unavailablePanels, waitingDry, missing, poleMaterial, stoneMaterial);
+            float wornNoise = wornPrefab ? OriginalWornNoise(wear, model.transform, lod, levels, wornPrefab!) : 0f;
+            string? reason = CollectLod(wear, model.transform, lod, levels, units, unavailablePanels, waitingDry, missing, poleMaterial, stoneMaterial, wornNoise);
             firstBlocker ??= reason;
         }
 
@@ -260,24 +268,27 @@ internal sealed class BuildingRenderSelection
                 staticBodyMaterial: ironMaterial, usesColorVariation: usesColorVariation));
         }
         if (units.Count == initial) return firstBlocker ?? "no eligible renderer";
-        if (prefabHash == LongPoleHash || prefabHash == RoofCornerHash || prefabHash == RoofWallHash || prefabHash == SteepRoofWallHash)
-            MarkInstancedGeometry(wear, scene!.GetPrefab(prefabHash), prefabHash, units, initial);
+        if (model == wear.m_new && (prefabHash == LongPoleHash || prefabHash == RoofCornerHash || prefabHash == RoofWallHash || prefabHash == SteepRoofWallHash))
+            MarkInstancedGeometry(wear, scene!.GetPrefab(prefabHash), prefabHash, units, initial, waitingDry);
         return null;
     }
 
     // The mixed-base ablation used dry, intact, instanced originals without property blocks.
     // Keep alternative materials, wear models and modified geometry on the usual selection path.
-    private static void MarkInstancedGeometry(WearNTear wear, GameObject prefab, int hash, List<Unit> units, int initial)
+    private static void MarkInstancedGeometry(WearNTear wear, GameObject prefab, int hash, List<Unit> units, int initial,
+        List<WearNTear>? waitingDry)
     {
-        if (!prefab || !IsDryIntact(wear)) return;
+        if (!prefab) return;
         bool pole = hash == LongPoleHash, corner = hash == RoofCornerHash;
+        bool dry = IsDryIntact(wear);
+        if (!dry && (!corner || waitingDry == null)) return;
         string prefabName = pole ? LongPole : corner ? "wood_roof_icorner_67" :
             hash == RoofWallHash ? "wood_wall_roof" : "wood_wall_roof_45";
         if (prefab.name != prefabName || units.Count - initial != (corner ? 8 : 1)) return;
         for (int i = initial; i < units.Count; i++)
         {
             var unit = units[i];
-            if (unit.Stages.Length != 1 || unit.Stages[0].Length != (pole ? 2 : 1)) return;
+            if (unit.Stages.Length != 1 || unit.Stages[0].Length != (pole ? 2 : 1) || (corner && unit.Lod)) return;
             foreach (var source in unit.Stages[0])
             {
                 if (source.HasPropertyBlock() || !source.TryGetComponent<MeshFilter>(out var filter)) return;
@@ -296,6 +307,12 @@ internal sealed class BuildingRenderSelection
                     if (!OriginalBodyMaterial(wear, source, prefab, null, meshName, "woodwall")) return;
                 }
             }
+        }
+        if (!dry)
+        {
+            // A snowy intact corner can form an ordinary group. Rebuild once it is dry again.
+            waitingDry!.Add(wear);
+            return;
         }
         for (int i = initial; i < units.Count; i++) units[i] = new Unit(units[i], hash);
     }
@@ -316,7 +333,7 @@ internal sealed class BuildingRenderSelection
 
     private string? CollectLod(WearNTear wear, Transform model, LODGroup lod, LOD[] levels,
         List<Unit> units, List<MeshRenderer> unavailablePanels, List<WearNTear>? waitingDry, bool verifiedEmptySlots, Material? poleMaterial,
-        Material? staticBodyMaterial)
+        Material? staticBodyMaterial, float wornNoise)
     {
         if (!lod.enabled || lod.fadeMode != LODFadeMode.None || levels.Length is < 1 or > 2)
             return "unsupported LOD";
@@ -348,17 +365,18 @@ internal sealed class BuildingRenderSelection
                     continue;
                 }
                 if (source is not MeshRenderer r || _sharedMembers.Contains(r)) return "shared or unsupported LOD member";
-                if (i == 1 && (staticBodyMaterial || usesColorVariation || BuildingFragmentVisibility.UsesVisibleFragments(wear)))
+                if (i == 1 && (staticBodyMaterial || BuildingFragmentVisibility.UsesVisibleFragments(wear)))
                 {
                     nativeFarStage = true;
                     continue;
                 }
+                bool colorFar = i == 1 && usesColorVariation;
                 string? blocker = PanelBlocker(wear, model, r, unavailablePanels, out bool approximateColor,
-                    i == 0, poleMaterial, staticBodyMaterial);
+                    i == 0 || colorFar, poleMaterial, staticBodyMaterial, wornNoise);
                 // A far-only renderer can remain completely native. Its CPU mesh/material
                 // is never needed to draw the intact near stage inside its camera range.
-                if (i == 1 && blocker is ("mesh or transform" or "unsupported material") &&
-                    r.TryGetComponent<MeshFilter>(out _) && r.localToWorldMatrix.determinant > 0f)
+                if (blocker != null && (colorFar || i == 1 && blocker is ("mesh or transform" or "unsupported material") &&
+                    r.TryGetComponent<MeshFilter>(out _) && r.localToWorldMatrix.determinant > 0f))
                 {
                     nativeFarStage = true;
                     continue;
@@ -384,7 +402,7 @@ internal sealed class BuildingRenderSelection
             Array.Resize(ref heights, 1);
         }
         units.Add(new Unit(wear, stages, lod, size, heights, reference, mixed,
-            verifiedEmptySlots || nativeFarStage ? levels : null, poleMaterial, nativeFarStage, staticBodyMaterial, usesColorVariation));
+            verifiedEmptySlots || nativeFarStage ? levels : null, poleMaterial, nativeFarStage, staticBodyMaterial, usesColorVariation, wornNoise));
         return null;
     }
 
@@ -453,6 +471,23 @@ internal sealed class BuildingRenderSelection
         if (!parent || index >= parent!.childCount) return null;
         var candidate = parent.GetChild(index);
         return candidate.name == live.name ? candidate : null;
+    }
+
+    internal static float OriginalWornNoise(WearNTear wear, Transform body, LODGroup lod, LOD[] levels, GameObject prefab)
+    {
+        bool wood = prefab.name == "woodwall";
+        if ((!wood && prefab.name != "blackmarble_1x1") || levels.Length != 2 || MatchingPrefabSlots(wear, lod, levels, prefab) == null) return 0f;
+        foreach (var level in levels)
+            foreach (var source in level.renderers)
+            {
+                if (!source || IsNativeOnly(wear, body, source)) continue;
+                if (source is not MeshRenderer r || !r.TryGetComponent<MeshFilter>(out var filter) || !filter.sharedMesh ||
+                    filter.sharedMesh.subMeshCount != 1 || !r.sharedMaterial) return 0f;
+                string materialName = r.sharedMaterial.name;
+                if ((wood ? materialName is not ("woodwall_worn" or "woodwall_worn_lowlod") : materialName != "blackmarble_worn") ||
+                    !OriginalBodyMaterial(wear, r, prefab, null, filter.sharedMesh.name, materialName)) return 0f;
+            }
+        return wood ? 1.25f : 1.5f;
     }
 
     private static Material? OriginalBodyMaterial(WearNTear wear, MeshRenderer renderer, GameObject prefab,
@@ -526,7 +561,7 @@ internal sealed class BuildingRenderSelection
         float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
 
     private string? PanelBlocker(WearNTear wear, Transform model, MeshRenderer r, List<MeshRenderer> unavailablePanels,
-        out bool usesColorVariation, bool allowColorVariation, Material? poleMaterial = null, Material? staticBodyMaterial = null)
+        out bool usesColorVariation, bool allowColorVariation, Material? poleMaterial = null, Material? staticBodyMaterial = null, float wornNoise = 0f)
     {
         usesColorVariation = false;
         if (!r.transform.IsChildOf(model) || r == wear.m_snow || r == wear.m_snowWorn || r == wear.m_snowBroken ||
@@ -536,12 +571,12 @@ internal sealed class BuildingRenderSelection
         if (!r.TryGetComponent<MeshFilter>(out var filter) || !BuildingRenderGroup.SupportsMesh(filter.sharedMesh) ||
             !(r.localToWorldMatrix.determinant > 0f)) return "mesh or transform";
         r.GetSharedMaterials(_materials);
-        if (!BuildingRenderGroup.SupportsMaterials(_materials, filter.sharedMesh.subMeshCount, poleMaterial, staticBodyMaterial, allowColorVariation))
+        if (!BuildingRenderGroup.SupportsMaterials(_materials, filter.sharedMesh.subMeshCount, poleMaterial, staticBodyMaterial, allowColorVariation, wornNoise))
             return "unsupported material";
         if (allowColorVariation && !poleMaterial && !staticBodyMaterial)
             foreach (var material in _materials) usesColorVariation |= BuildingRenderGroup.HasObjectNoise(material);
         if (!r.enabled || !r.gameObject.activeInHierarchy || r.forceRenderingOff ||
-            !BuildingMaterialOverrides.TryRead(r, ref _overrideScratch, _materials, out _))
+            !BuildingMaterialOverrides.TryRead(r, ref _overrideScratch, _materials, out _, materialsAlreadyRead: true))
         {
             unavailablePanels.Add(r);
             return "hidden renderer or material override";

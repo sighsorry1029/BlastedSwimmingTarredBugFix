@@ -112,7 +112,7 @@ internal static class BuildingMaterialOverrides
         entry.Values = values;
     }
 
-    internal static bool TryRead(Renderer renderer, ref MaterialPropertyBlock? scratch, List<Material> materials, out Values values)
+    internal static bool TryRead(Renderer renderer, ref MaterialPropertyBlock? scratch, List<Material> materials, out Values values, bool materialsAlreadyRead = false)
     {
         values = default;
         if (!renderer.HasPropertyBlock()) return true;
@@ -125,7 +125,8 @@ internal static class BuildingMaterialOverrides
             if (values.Snow.HasValue && (!scratch.HasFloat(SnowId) || scratch.GetFloat(SnowId) != values.Snow.Value) ||
                 values.UV.HasValue && (!scratch.HasVector(UvId) || !scratch.GetVector(UvId).Equals(values.UV.Value))) return false;
         }
-        renderer.GetSharedMaterials(materials);
+        // Synchronous source selection and validation already read the current material slots.
+        if (!materialsAlreadyRead) renderer.GetSharedMaterials(materials);
         if (materials.Count == 0) return false;
         for (int i = 0; i < materials.Count; i++)
         {

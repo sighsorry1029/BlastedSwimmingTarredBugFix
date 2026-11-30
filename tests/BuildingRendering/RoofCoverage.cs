@@ -43,7 +43,7 @@ public static class RoofCoverage
             bool mixed = families.Count == 9;
             int levels = Math.Min(2, families.Count / 3);
             foreach (float distance in new[] { 8f, 24f, 56f })
-                families.Add(new Family(name, levels, distance, 10 + families.Count, mixed));
+                families.Add(new Family(name, levels, mixed && distance == 24f ? 18f : distance, 10 + families.Count, mixed));
         }
         var skipped = new List<MeshRenderer>();
         var root = new GameObject("Fixture camera");
@@ -226,7 +226,7 @@ public static class RoofCoverage
                     camera.transform.position = previous;
                     Pixels(family);
                 }
-                else Check(family.Sources.All(r => r.forceRenderingOff == !family.Mixed),
+                else Check(family.Sources.All(r => r.forceRenderingOff == (!family.Mixed || family.Distance == 18f)),
                     family.Name + " uses the expected proxy or native LOD at distance " + family.Distance);
                 int differences = actual.Where((v, index) => v != expected[index]).Count();
                 Check(differences <= 4, family.Name + " distance=" + family.Distance + " differs at " + differences + " pixels");
