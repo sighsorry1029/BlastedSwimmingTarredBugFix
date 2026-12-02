@@ -1278,7 +1278,109 @@ public static class BatchManagerFixture
         Field(driver, "_scene", scene);
         CheckInterruptedRebuild(driver, AddPiece, AddPanel);
         CheckCornerTimbers(driver, scene, Hash, AddPiece, AddPanel, Flush);
+        Field(driver, "_scene", scene);
+        Call(driver, "StartSession");
+        try { CheckMaterialModifier(driver, scene, mod, Hash, AddPiece, AddPanel, Flush); }
+        finally { Call(driver, "StopSession"); }
         Debug.Log("BATCH_MANAGER_PASS " + checks);
+    }
+
+    private static void CheckMaterialModifier(Component driver, Component scene, Assembly mod, Func<string, int> hash,
+        Func<string, Vector3, Component> addPiece, Func<Transform, string, Vector3, int, MeshRenderer> addPanel, Action flush)
+    {
+        var api = mod.GetType("BlastedSwimmingTarredBugFix.BuildingRenderCompatibility", true);
+        IDisposable Register() => (IDisposable)api.GetMethod("RegisterMaterialModifier").Invoke(null, new object[] { typeof(FixtureMaterialModifier) });
+        void Before(Component owner) => api.GetMethod("BeforeMaterialsChange").Invoke(null, new object[] { owner });
+        MeshRenderer[] Panels(Component piece) => Enumerable.Range(0, 8).Select(i =>
+            addPanel(((GameObject)Field(piece, "m_new")).transform, "panel " + i, Vector3.right * i * .1f, 0)).ToArray();
+
+        const string name = "fixture_material_modifier";
+        var wear = addPiece(name, new Vector3(22400, 0, 0));
+        var modifier = wear.gameObject.AddComponent<FixtureMaterialModifier>();
+        ((IDictionary)Field(scene, "m_namedPrefabs"))[hash(name)] = wear.gameObject;
+        var sources = Panels(wear);
+        var control = addPiece("fixture_material_control", wear.transform.position + Vector3.right * 64);
+        var unaffected = Panels(control);
+        var nativeMaterial = sources[0].sharedMaterial;
+        var replacement = new Material(nativeMaterial);
+        var parent = new GameObject("scenery owner");
+        parent.transform.SetParent(wear.transform.parent, false);
+        wear.transform.SetParent(parent.transform, true);
+        var parentModifier = parent.AddComponent<FixtureMaterialModifier>();
+        var world = (IList)wear.GetType().GetMethod("GetAllInstances", Members).Invoke(null, null);
+        world.Add(wear);
+        try
+        {
+            var selection = Activator.CreateInstance(mod.GetType("BlastedSwimmingTarredBugFix.BuildingRenderSelection", true), true);
+            bool Eligible() => (bool)Call(selection, "CanTrack", wear, scene);
+            Check(!Eligible(), "the cached prefab and an unregistered modifier stay native");
+            Call(driver, "Track", wear, Time.unscaledTime);
+            Call(driver, "Track", control, Time.unscaledTime);
+            flush();
+            Check(sources.All(r => !r.forceRenderingOff) && unaffected.All(r => r.forceRenderingOff), "only the unrelated cell merges initially");
+            using (var registration = Register())
+            {
+                var duplicate = Register();
+                duplicate.Dispose();
+                duplicate.Dispose();
+                Check(Eligible(), "an existing selector sees a late registration and ignores repeat disposal");
+                var child = sources[0].gameObject.AddComponent<FixtureMaterialModifier>();
+                Check((string)Call(selection, "ComponentBlocker", wear) == "component FixtureMaterialModifier", "a registered type on a child still blocks collection");
+                UnityEngine.Object.DestroyImmediate(child);
+                var unknown = wear.gameObject.AddComponent<DerivedFixtureMaterialModifier>();
+                Check((string)Call(selection, "ComponentBlocker", wear) == "component DerivedFixtureMaterialModifier", "a derived component cannot inherit its parent's registration");
+                UnityEngine.Object.DestroyImmediate(unknown);
+                flush();
+                Check(sources.All(r => r.forceRenderingOff), "registration rediscovers a previously rejected world piece");
+                Before(control);
+                Check(sources.All(r => r.forceRenderingOff) && unaffected.All(r => r.forceRenderingOff), "an unregistered notifier cannot release another group");
+                Before(modifier);
+                Check(sources.All(r => !r.forceRenderingOff) && unaffected.All(r => r.forceRenderingOff), "a material change releases its own group synchronously");
+                foreach (var renderer in sources) renderer.sharedMaterial = replacement;
+                var cell = CellFor((IDictionary)Field(driver, "_membership"), wear);
+                Field(cell, "Due", -1f);
+                Call(driver, "AdvanceBuild", cell, 0L);
+                Check(Field(cell, "Rebuild") != null, "a replacement-material rebuild is pending");
+                Before(parentModifier);
+                Check(Field(cell, "Rebuild") == null, "a scenery owner cancels a pending build below it before another change");
+                flush();
+                var proxyMaterials = ((IEnumerable)Field(cell, "Groups")).Cast<object>().SelectMany(group =>
+                    ((GameObject)Field(group, "_proxy")).GetComponentsInChildren<MeshRenderer>()).Select(r => r.sharedMaterial);
+                Check(sources.All(r => r.forceRenderingOff) && proxyMaterials.Contains(replacement), "the rebuilt proxy uses the live replacement material");
+                Before(parentModifier);
+                Check(sources.All(r => !r.forceRenderingOff), "a scenery parent releases an active child group before restoring its material");
+                foreach (var renderer in sources) renderer.sharedMaterial = nativeMaterial;
+                flush();
+                Check(sources.All(r => r.forceRenderingOff), "restored material slots can merge again");
+            }
+            Check(!Eligible() && sources.All(r => !r.forceRenderingOff), "final disposal invalidates cached eligibility and immediately restores originals");
+            flush();
+            Check(sources.All(r => !r.forceRenderingOff) && unaffected.All(r => r.forceRenderingOff), "only the disconnected type stays native after rebuilding");
+
+            // Simulate a failing world lookup partway through plugin registration / shutdown.
+            var instances = Field(scene, "m_instances");
+            Field(scene, "m_instances", null);
+            bool failed = false;
+            try { Register(); }
+            catch (TargetInvocationException ex) when (ex.InnerException is NullReferenceException) { failed = true; }
+            finally { Field(scene, "m_instances", instances); }
+            Check(failed && !Eligible() && unaffected.All(r => r.forceRenderingOff), "a failed registration never admits its type or disturbs unrelated merged groups");
+            var last = Register();
+            flush();
+            Check(sources.All(r => r.forceRenderingOff), "the provider can register again after a failed attempt");
+            Field(scene, "m_instances", null);
+            failed = false;
+            try { last.Dispose(); }
+            catch (NullReferenceException) { failed = true; }
+            finally { Field(scene, "m_instances", instances); }
+            Check(failed && !Eligible() && !(bool)Field(driver, "_active") && sources.Concat(unaffected).All(r => !r.forceRenderingOff),
+                "incomplete revocation restores the rendering session before the provider can release its materials");
+        }
+        finally
+        {
+            world.Remove(wear);
+            UnityEngine.Object.DestroyImmediate(replacement);
+        }
     }
 
     private static void CheckEspHover(Assembly bep, Assembly game, Assembly mod, Component materialManager,
@@ -1524,3 +1626,6 @@ public static class BatchManagerFixture
         Check(near.Concat(far).All(r => !r.forceRenderingOff), "ending the color session restores both levels");
     }
 }
+
+public class FixtureMaterialModifier : MonoBehaviour { }
+public sealed class DerivedFixtureMaterialModifier : FixtureMaterialModifier { }

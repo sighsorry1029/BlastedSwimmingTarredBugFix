@@ -80,6 +80,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     private Harmony? _hooks;
     private static BuildingBatchRenderer? _listener;
     private readonly Queue<WearNTear> _pending = new();
+    private readonly List<WearNTear> _materialSubtree = new();
     private readonly Dictionary<Vector3Int, Cell> _cells = new();
     private readonly Dictionary<WearNTear, (Cell Cell, GameObject? Body)> _membership = new();
     private readonly Dictionary<Renderer, (Cell Cell, BuildingRenderGroup Group, int Slot)> _mergedOwners = new();
@@ -200,12 +201,19 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         }
         catch (Exception ex)
         {
-            EndBenchmark(ex.Message);
-            StopSession();
-            _reason = "Disabled for this mode/world following a render failure: " + ex.Message;
-            LiquidStuckFixPlugin.Log.LogWarning(_reason);
+            DisableAfterRenderFailure(ex);
         }
     }
+
+    private void DisableAfterRenderFailure(Exception ex)
+    {
+        EndBenchmark(ex.Message);
+        StopSession();
+        _reason = "Disabled for this mode/world following a render failure: " + ex.Message;
+        LiquidStuckFixPlugin.Log.LogWarning(_reason);
+    }
+
+    internal static void FailMaterialTransition(Exception ex) => _listener?.DisableAfterRenderFailure(ex);
 
     private void ObservePreviousFrame(BuildingBatchBenchmark run)
     {
@@ -293,6 +301,38 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
     }
 
     private static void BeforeFragments(WearNTear __instance) => _listener?.InvalidatePiece(__instance);
+
+    internal static void MaterialsChanging(Component owner)
+    {
+        var listener = _listener;
+        if (listener is null) return;
+        // A modifier may sit on a scenery root above a building, or on a newly added child.
+        // Include inactive damage models. Notifications run only on material transitions.
+        var parent = owner.GetComponentInParent<WearNTear>(true);
+        if (parent && parent.gameObject != owner.gameObject) listener.InvalidatePiece(parent);
+        owner.GetComponentsInChildren(true, listener._materialSubtree);
+        foreach (var wear in listener._materialSubtree) listener.InvalidatePiece(wear);
+        listener._materialSubtree.Clear();
+    }
+
+    internal static void MaterialModifierRegistrationChanged(Type type)
+    {
+        var listener = _listener;
+        if (listener is null || !listener._scene) return;
+        // Only a registration change needs this walk. An earlier prefab rejection may have
+        // kept a live object entirely out of the manager. Recheck those objects as well.
+        foreach (var wear in WearNTear.GetAllInstances())
+        {
+            if (!wear || !wear.TryGetComponent(out ZNetView view) || !BuildingRenderSelection.IsWorldView(view, listener._scene)) continue;
+            if (!wear.TryGetComponent(type, out _))
+            {
+                var prefab = listener._scene!.GetPrefab(view.GetZDO().GetPrefab());
+                if (!prefab || !prefab.TryGetComponent(type, out _)) continue;
+            }
+            if (listener._membership.TryGetValue(wear, out var entry)) listener.InvalidatePiece(entry.Cell, wear);
+            else listener._pending.Enqueue(wear);
+        }
+    }
 
     // WearNTear has already switched the actual visuals. Restore the affected body before rendering.
     private static void WeatherUpdated(WearNTear __instance)
@@ -822,6 +862,7 @@ internal sealed class BuildingBatchRenderer : MonoBehaviour
         _sharedMaterials.Clear();
         _frameColorChecks.Clear();
         _cells.Clear(); _membership.Clear(); _pending.Clear(); _empty.Clear();
+        _materialSubtree.Clear();
         _selection.Clear();
         _warned.Clear();
         _maxCellMs = _maxSliceMs = 0;

@@ -13,6 +13,8 @@ Use a disposable Unity 6000.0.61f1 project with the built-in render pipeline and
 
 The manager fixture also compares empty LOD slots with the registered source prefab and checks fallback when live membership changes. The rendering fixtures exercise property blocks and material replacements on secondary slots, including restoration of the complete renderer.
 
+The material modifier fixture registers an external component after its prefab has been rejected. It replaces and restores materials while a group is active, cancels a pending rebuild from a scenery parent and verifies the material on the rebuilt proxy. It also tests unrelated cells, duplicate handles, child and derived components, and failed registration or revocation during a world lookup.
+
 The merge checkbox test compares opaque vertex-noise bodies inside the common near and far LOD bands, across their transitions and past the culling distance. An unsupported low material keeps its original far renderer. The wide-batch test moves a camera through both proximity thresholds and renders a nested view while the outer camera is between them.
 
 The benchmark checks toggle the setting before entering a world and feed timed frame intervals to the production sampler. They exercise the Off → On → Off sequence, interrupted warmup and three complete 300-frame windows per phase. The fixture checks the saved merge preference and benchmark checkbox after completion, cancellation, world loss and renderer shutdown.

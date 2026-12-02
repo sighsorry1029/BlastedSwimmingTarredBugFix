@@ -74,7 +74,7 @@ internal sealed class BuildingRenderSelection
     private static readonly int IronStackHash = "bar_iron_stack".GetStableHashCode();
     private static readonly int StoneFenceHash = "stone_fence".GetStableHashCode();
     private static readonly int WoodWallHash = "woodwall".GetStableHashCode(), BlackMarbleHash = "blackmarble_1x1".GetStableHashCode();
-    private readonly Dictionary<int, (GameObject Prefab, string? Blocker)> _prefabs = new();
+    private readonly Dictionary<int, (GameObject Prefab, int ModifierRevision, string? Blocker)> _prefabs = new();
     private readonly List<Component> _components = new();
     private readonly List<LODGroup> _lods = new();
     private readonly List<(LOD[] Levels, bool MissingMember)> _levels = new();
@@ -138,8 +138,9 @@ internal sealed class BuildingRenderSelection
         var prefab = scene!.GetPrefab(hash);
         if (prefab)
         {
-            if (!_prefabs.TryGetValue(hash, out var entry) || entry.Prefab != prefab)
-                _prefabs[hash] = entry = (prefab, prefab.TryGetComponent<WearNTear>(out var template)
+            int revision = BuildingRenderCompatibility.Revision;
+            if (!_prefabs.TryGetValue(hash, out var entry) || entry.Prefab != prefab || entry.ModifierRevision != revision)
+                _prefabs[hash] = entry = (prefab, revision, prefab.TryGetComponent<WearNTear>(out var template)
                     ? ComponentBlocker(template) : "missing prefab WearNTear");
             return entry.Blocker;
         }
@@ -167,7 +168,7 @@ internal sealed class BuildingRenderSelection
             if (type == typeof(MaterialManNotifier) || type == typeof(RandomMaterialValues) ||
                 type == typeof(RandomPieceRotation) || type == typeof(HoverText) || type == typeof(DropOnDestroyed) ||
                 type == MeshCombineAuthoring) continue;
-            if (c.gameObject == root && (IsHarnessFixupMarker(type) || IsEspHoverText(type))) continue;
+            if (c.gameObject == root && (BuildingRenderCompatibility.IsRegistered(type) || IsHarnessFixupMarker(type) || IsEspHoverText(type))) continue;
             return "component " + type.Name;
         }
         return null;
